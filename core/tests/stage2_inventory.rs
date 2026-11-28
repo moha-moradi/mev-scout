@@ -644,7 +644,12 @@ fn failed_and_partial_windows_stay_retryable() {
             Some("429"),
         )
         .unwrap();
-    assert_eq!(store.retry_failed_windows(43114, "receipts").unwrap(), 1);
+    assert_eq!(
+        store
+            .retry_failed_windows(43114, "receipts", "backfill")
+            .unwrap(),
+        1
+    );
 
     let retried = store
         .claim_window(args.0, args.1, args.2, args.3, args.4, args.5)
@@ -661,7 +666,149 @@ fn failed_and_partial_windows_stay_retryable() {
             None,
         )
         .unwrap();
-    assert_eq!(store.retry_failed_windows(43114, "receipts").unwrap(), 0);
+    assert_eq!(
+        store
+            .retry_failed_windows(43114, "receipts", "backfill")
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn complete_window_requires_cursor_at_window_end() {
+    let store = SqliteStore::open(":memory:").unwrap();
+    let claim = store
+        .claim_window(43114, "getlogs", "pool_discovery", "*", 100, 200)
+        .unwrap();
+
+    assert!(store
+        .mark_window(
+            &claim.window_key,
+            "complete",
+            "exhaustive",
+            Some(199),
+            None,
+            None,
+        )
+        .is_err());
+    {
+        let conn = store.raw_connection_for_test();
+        let state: String = conn
+            .query_row(
+                "SELECT state FROM scan_window WHERE window_key = ?1",
+                params![claim.window_key],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(state, "running");
+    }
+
+    store
+        .mark_window(
+            &claim.window_key,
+            "complete",
+            "exhaustive",
+            Some(200),
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        store
+            .completed_scan_ranges(43114, "getlogs", "pool_discovery", "*")
+            .unwrap(),
+        vec![(100, 200)]
+    );
+}
+
+#[test]
+fn retry_failed_windows_is_scoped_by_scan_type() {
+    let store = SqliteStore::open(":memory:").unwrap();
+    for scan_type in ["backfill", "continuous"] {
+        let claim = store
+            .claim_window(43114, "receipts", scan_type, "*", 100, 200)
+            .unwrap();
+        let state = if scan_type == "backfill" {
+            "failed"
+        } else {
+            "partial"
+        };
+        store
+            .mark_window(&claim.window_key, state, "unknown", None, None, Some("rpc"))
+            .unwrap();
+    }
+
+    assert_eq!(
+        store
+            .retry_failed_windows(43114, "receipts", "backfill")
+            .unwrap(),
+        1
+    );
+    let conn = store.raw_connection_for_test();
+    let backfill: String = conn
+        .query_row(
+            "SELECT state FROM scan_window WHERE scan_type = 'backfill'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let continuous: String = conn
+        .query_row(
+            "SELECT state FROM scan_window WHERE scan_type = 'continuous'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(backfill, "pending");
+    assert_eq!(continuous, "partial");
+}
+
+#[test]
+fn completed_scan_ranges_merge_only_contiguous_complete_windows() {
+    let store = SqliteStore::open(":memory:").unwrap();
+    for (from, to) in [(100, 150), (151, 200), (300, 350)] {
+        let claim = store
+            .claim_window(43114, "receipts", "pool_discovery", "*", from, to)
+            .unwrap();
+        store
+            .mark_window(
+                &claim.window_key,
+                "complete",
+                "exhaustive",
+                Some(to),
+                None,
+                None,
+            )
+            .unwrap();
+    }
+    let partial = store
+        .claim_window(43114, "receipts", "pool_discovery", "*", 250, 300)
+        .unwrap();
+    store
+        .mark_window(
+            &partial.window_key,
+            "partial",
+            "provider_limited",
+            None,
+            None,
+            Some("failed receipt range"),
+        )
+        .unwrap();
+
+    assert_eq!(
+        store
+            .completed_scan_ranges(43114, "receipts", "pool_discovery", "*")
+            .unwrap(),
+        vec![(100, 200), (300, 350)]
+    );
+    assert!(store
+        .completed_scan_ranges(43114, "getlogs", "pool_discovery", "*")
+        .unwrap()
+        .is_empty());
+    assert!(store
+        .completed_scan_ranges(43114, "receipts", "continuous", "*")
+        .unwrap()
+        .is_empty());
 }
 
 #[test]

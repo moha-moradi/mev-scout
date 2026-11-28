@@ -354,6 +354,10 @@ impl super::SqliteStore {
         from: u64,
         to: u64,
     ) -> anyhow::Result<WindowClaim> {
+        anyhow::ensure!(
+            from <= to,
+            "scan window from block {from} exceeds to block {to}"
+        );
         let window_key = format!("{chain_id}:{source}:{scan_type}:{subject}:{from}:{to}");
         let conn = self.conn();
         conn.execute_batch("BEGIN IMMEDIATE;")?;
@@ -438,8 +442,35 @@ impl super::SqliteStore {
             ),
             "invalid scan window state '{state}'"
         );
+        anyhow::ensure!(
+            matches!(
+                coverage,
+                "exhaustive" | "bounded" | "provider_limited" | "unknown"
+            ),
+            "invalid scan window coverage '{coverage}'"
+        );
         let conn = self.conn();
-        conn.execute(
+        let to_block: i64 = conn
+            .query_row(
+                "SELECT to_block FROM scan_window WHERE window_key = ?1",
+                params![window_key],
+                |row| row.get(0),
+            )
+            .optional()?
+            .context("unknown scan window")?;
+        if let Some(cursor) = cursor_block {
+            anyhow::ensure!(
+                cursor <= to_block as u64,
+                "scan cursor {cursor} exceeds window end {to_block}"
+            );
+        }
+        if state == "complete" {
+            anyhow::ensure!(
+                cursor_block == Some(to_block as u64),
+                "complete scan window requires cursor at window end {to_block}"
+            );
+        }
+        let changed = conn.execute(
             "UPDATE scan_window SET state = ?1, coverage = ?2, cursor_block = ?3,
                     canonical_head_hash = ?4, last_error = ?5, updated_at = ?6
              WHERE window_key = ?7",
@@ -453,18 +484,57 @@ impl super::SqliteStore {
                 window_key,
             ],
         )?;
+        anyhow::ensure!(changed == 1, "unknown scan window '{window_key}'");
         Ok(())
     }
 
-    pub fn retry_failed_windows(&self, chain_id: u64, source: &str) -> anyhow::Result<usize> {
+    pub fn retry_failed_windows(
+        &self,
+        chain_id: u64,
+        source: &str,
+        scan_type: &str,
+    ) -> anyhow::Result<usize> {
         let conn = self.conn();
         let changed = conn.execute(
             "UPDATE scan_window SET state = 'pending', cursor_block = NULL,
-                    last_error = NULL, updated_at = ?3
-             WHERE chain_id = ?1 AND source = ?2 AND state IN ('failed', 'partial')",
-            params![chain_id as i64, source, v14::now_string()],
+                    last_error = NULL, updated_at = ?4
+             WHERE chain_id = ?1 AND source = ?2 AND scan_type = ?3
+               AND state IN ('failed', 'partial')",
+            params![chain_id as i64, source, scan_type, v14::now_string()],
         )?;
         Ok(changed)
+    }
+
+    pub fn completed_scan_ranges(
+        &self,
+        chain_id: u64,
+        source: &str,
+        scan_type: &str,
+        subject: &str,
+    ) -> anyhow::Result<Vec<(u64, u64)>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT from_block, to_block FROM scan_window
+             WHERE chain_id = ?1 AND source = ?2 AND scan_type = ?3
+               AND subject = ?4 AND state = 'complete'
+             ORDER BY from_block, to_block",
+        )?;
+        let rows = stmt.query_map(
+            params![chain_id as i64, source, scan_type, subject],
+            |row| Ok((row.get::<_, i64>(0)? as u64, row.get::<_, i64>(1)? as u64)),
+        )?;
+        let mut merged: Vec<(u64, u64)> = Vec::new();
+        for range in rows {
+            let (from, to) = range?;
+            if let Some(last) = merged.last_mut() {
+                if from <= last.1.saturating_add(1) {
+                    last.1 = last.1.max(to);
+                    continue;
+                }
+            }
+            merged.push((from, to));
+        }
+        Ok(merged)
     }
 
     /// Reorg invalidation. Network calls must happen before this method.

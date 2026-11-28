@@ -20,6 +20,9 @@ use crate::types::ChainName;
 
 use super::rpc::init_rpc;
 
+const DISCOVERY_SCAN_TYPE: &str = "pool_discovery";
+const DISCOVERY_SUBJECT: &str = "*";
+
 #[derive(Debug, Clone)]
 pub struct DiscoverOpts {
     pub source: String,
@@ -316,6 +319,34 @@ async fn scan_receipts(
     Ok(result)
 }
 
+fn mark_receipt_scan_window(
+    cache: &SqliteStore,
+    window_key: &str,
+    to_block: u64,
+    failed_windows: &[(u64, u64)],
+) -> anyhow::Result<()> {
+    if failed_windows.is_empty() {
+        cache.mark_window(
+            window_key,
+            "complete",
+            "exhaustive",
+            Some(to_block),
+            None,
+            None,
+        )
+    } else {
+        let message = serde_json::to_string(failed_windows)?;
+        cache.mark_window(
+            window_key,
+            "partial",
+            "provider_limited",
+            None,
+            None,
+            Some(&message),
+        )
+    }
+}
+
 pub async fn job_discover(
     config: &Config,
     opts: &DiscoverOpts,
@@ -404,17 +435,23 @@ pub async fn job_discover(
     let mut skip_onchain_scan = false;
     let scan_ranges: Vec<(u64, u64)> = if is_remote_only {
         Vec::new()
-    } else if incremental && opts.lookback_days.is_some() {
-        let watermark = cache.discovery_watermark().ok().flatten();
-        let ranges = lookback_scan_ranges(from, to, watermark);
+    } else if incremental {
+        let scan_source = if is_receipts { "receipts" } else { "getlogs" };
+        let completed = cache.completed_scan_ranges(
+            chain_id,
+            scan_source,
+            DISCOVERY_SCAN_TYPE,
+            DISCOVERY_SUBJECT,
+        )?;
+        let ranges = uncovered_scan_ranges(from, to, &completed);
         if ranges.is_empty() {
             if should_fetch_remote {
                 progress.log(
-                    "Incremental mode: lookback window already scanned; refreshing remote ranking.",
+                    "Incremental mode: on-chain range already covered; refreshing remote ranking.",
                 );
                 skip_onchain_scan = true;
             } else {
-                progress.log("Incremental mode: lookback window already scanned. No scan needed.");
+                progress.log("Incremental mode: on-chain range already covered. No scan needed.");
                 return Ok(DiscoverOutcome {
                     pools_found: 0,
                     active_blocks: 0,
@@ -425,52 +462,10 @@ pub async fn job_discover(
             }
         } else {
             progress.log(&format!(
-                "Incremental mode: lookback gaps {ranges:?} (watermark {watermark:?})"
+                "Incremental mode: coverage gaps {ranges:?} (completed {completed:?})"
             ));
         }
         ranges
-    } else if incremental {
-        match cache.max_creation_block() {
-            Ok(Some(max_block)) if max_block > 0 => {
-                let new_from = max_block + 1;
-                if new_from > to {
-                    if should_fetch_remote {
-                        progress.log(&format!(
-                            "Incremental mode: on-chain cache up-to-date (max block {max_block}); \
-                             refreshing remote ranking."
-                        ));
-                        skip_onchain_scan = true;
-                        vec![(from, to)]
-                    } else {
-                        progress.log(&format!(
-                            "Incremental mode: cache is up-to-date (max block {max_block}). No scan needed."
-                        ));
-                        return Ok(DiscoverOutcome {
-                            pools_found: 0,
-                            active_blocks: 0,
-                            remote_count: 0,
-                            pools: Vec::new(),
-                            rpc_metrics: Some(rpc.metrics_snapshot()),
-                        });
-                    }
-                } else {
-                    progress.log(&format!(
-                        "Incremental mode: scanning from block {new_from} (cache max: {max_block})"
-                    ));
-                    vec![(new_from, to)]
-                }
-            }
-            Ok(_) => {
-                progress.log("Incremental mode: no cached pools found, running full scan.");
-                vec![(from, to)]
-            }
-            Err(e) => {
-                tracing::warn!(
-                    "Incremental mode: failed to query cache: {e:#}. Running full scan."
-                );
-                vec![(from, to)]
-            }
-        }
     } else {
         vec![(from, to)]
     };
@@ -529,8 +524,24 @@ pub async fn job_discover(
         let mut pools = Vec::new();
         let mut active = std::collections::HashSet::new();
         for (range_from, range_to) in &scan_ranges {
+            let scan_source = if is_receipts { "receipts" } else { "getlogs" };
+            let claim = cache.claim_window(
+                chain_id,
+                scan_source,
+                DISCOVERY_SCAN_TYPE,
+                DISCOVERY_SUBJECT,
+                *range_from,
+                *range_to,
+            )?;
+            if claim.state == "complete" {
+                if incremental {
+                    continue;
+                }
+                cache.mark_window(&claim.window_key, "running", "unknown", None, None, None)?;
+            }
+
             if is_receipts {
-                let result = scan_receipts(
+                let result = match scan_receipts(
                     &rpc,
                     &cache,
                     *range_from,
@@ -539,37 +550,80 @@ pub async fn job_discover(
                     progress,
                     opts,
                 )
-                .await?;
+                .await
+                {
+                    Ok(result) => result,
+                    Err(error) => {
+                        if let Err(mark_error) = cache.mark_window(
+                            &claim.window_key,
+                            "failed",
+                            "unknown",
+                            None,
+                            None,
+                            Some("scan failed; see job log"),
+                        ) {
+                            tracing::error!("failed to record failed scan window: {mark_error:#}");
+                        }
+                        return Err(error);
+                    }
+                };
                 progress.log(&format!(
                     "On-chain (receipts): found {} pools in {} active blocks ({} failed windows)",
                     result.pools.len(),
                     result.active_blocks.len(),
                     result.failed_windows.len()
                 ));
-                pools.extend(result.pools);
-                active.extend(result.active_blocks);
-                // Only mark fully successful ranges: failed windows must be
-                // picked up as gaps by the next incremental run.
-                if result.failed_windows.is_empty() {
-                    if let Err(e) = cache.note_discovery_scan(*range_from, *range_to) {
-                        tracing::warn!("discovery watermark update failed: {e:#}");
-                    }
-                } else {
+                mark_receipt_scan_window(
+                    &cache,
+                    &claim.window_key,
+                    *range_to,
+                    &result.failed_windows,
+                )?;
+                if !result.failed_windows.is_empty() {
                     tracing::warn!(
-                        "Skipping discovery watermark for {range_from}..{range_to}: \
-                         failed windows {:?}",
+                        "Scan window {} remains partial: failed receipt ranges {:?}",
+                        claim.window_key,
                         result.failed_windows
                     );
                 }
+                pools.extend(result.pools);
+                active.extend(result.active_blocks);
             } else {
-                let (found, blocks) =
-                    scan_onchain(&rpc, &cache, *range_from, *range_to, &disc_config, progress)
-                        .await?;
+                let (found, blocks) = match scan_onchain(
+                    &rpc,
+                    &cache,
+                    *range_from,
+                    *range_to,
+                    &disc_config,
+                    progress,
+                )
+                .await
+                {
+                    Ok(result) => result,
+                    Err(error) => {
+                        if let Err(mark_error) = cache.mark_window(
+                            &claim.window_key,
+                            "failed",
+                            "unknown",
+                            None,
+                            None,
+                            Some("scan failed; see job log"),
+                        ) {
+                            tracing::error!("failed to record failed scan window: {mark_error:#}");
+                        }
+                        return Err(error);
+                    }
+                };
+                cache.mark_window(
+                    &claim.window_key,
+                    "complete",
+                    "exhaustive",
+                    Some(*range_to),
+                    None,
+                    None,
+                )?;
                 pools.extend(found);
                 active.extend(blocks);
-                if let Err(e) = cache.note_discovery_scan(*range_from, *range_to) {
-                    tracing::warn!("discovery watermark update failed: {e:#}");
-                }
             }
         }
         (pools, active)
@@ -769,32 +823,35 @@ async fn resolve_scan_window(
     }
 }
 
-/// Block ranges still missing inside `[desired_from, desired_to]`.
-///
-/// No watermark means the whole window. A watermark that already covers it
-/// returns nothing. A watermark in the middle yields the gap below it and the
-/// tail above it, leaving the covered middle unscanned.
-pub(crate) fn lookback_scan_ranges(
+/// Block ranges still missing inside `[desired_from, desired_to]` after applying
+/// contiguous, completed scan windows for one source and scan type.
+pub(crate) fn uncovered_scan_ranges(
     desired_from: u64,
     desired_to: u64,
-    watermark: Option<(u64, u64)>,
+    completed: &[(u64, u64)],
 ) -> Vec<(u64, u64)> {
     if desired_from > desired_to {
         return Vec::new();
     }
-    let Some((low, high)) = watermark else {
-        return vec![(desired_from, desired_to)];
-    };
+    let mut next = desired_from;
     let mut out = Vec::new();
-    if desired_from < low {
-        let gap_to = low.saturating_sub(1).min(desired_to);
-        if desired_from <= gap_to {
-            out.push((desired_from, gap_to));
+    for &(from, to) in completed {
+        if to < next {
+            continue;
+        }
+        if from > desired_to {
+            break;
+        }
+        if from > next {
+            out.push((next, from.saturating_sub(1).min(desired_to)));
+        }
+        next = next.max(to.saturating_add(1));
+        if next > desired_to {
+            return out;
         }
     }
-    let tail_from = high.saturating_add(1).max(desired_from);
-    if tail_from <= desired_to {
-        out.push((tail_from, desired_to));
+    if next <= desired_to {
+        out.push((next, desired_to));
     }
     out
 }
@@ -806,19 +863,56 @@ mod tests {
     use alloy::primitives::address;
 
     #[test]
-    fn lookback_ranges_cover_gaps_around_a_watermark() {
+    fn uncovered_ranges_use_only_contiguous_completed_windows() {
         assert_eq!(
-            lookback_scan_ranges(1_000, 5_000, None),
+            uncovered_scan_ranges(1_000, 5_000, &[]),
             vec![(1_000, 5_000)]
         );
-        assert!(lookback_scan_ranges(1_000, 5_000, Some((1_000, 5_000))).is_empty());
+        assert!(uncovered_scan_ranges(1_000, 5_000, &[(1_000, 5_000)]).is_empty());
         assert_eq!(
-            lookback_scan_ranges(1_000, 5_000, Some((2_000, 4_000))),
+            uncovered_scan_ranges(1_000, 5_000, &[(2_000, 4_000)]),
             vec![(1_000, 1_999), (4_001, 5_000)]
         );
         assert_eq!(
-            lookback_scan_ranges(1_000, 5_000, Some((100, 200))),
+            uncovered_scan_ranges(1_000, 5_000, &[(100, 200)]),
             vec![(1_000, 5_000)]
+        );
+        assert_eq!(
+            uncovered_scan_ranges(
+                1_000,
+                5_000,
+                &[(1_000, 1_500), (1_501, 3_000), (4_000, 5_000)]
+            ),
+            vec![(3_001, 3_999)]
+        );
+    }
+
+    #[test]
+    fn receipt_window_is_partial_until_every_range_succeeds() {
+        let store = SqliteStore::open_with_chain_id(":memory:", 43114).unwrap();
+        let claim = store
+            .claim_window(
+                43114,
+                "receipts",
+                DISCOVERY_SCAN_TYPE,
+                DISCOVERY_SUBJECT,
+                100,
+                200,
+            )
+            .unwrap();
+
+        mark_receipt_scan_window(&store, &claim.window_key, 200, &[(101, 102)]).unwrap();
+        assert!(store
+            .completed_scan_ranges(43114, "receipts", DISCOVERY_SCAN_TYPE, DISCOVERY_SUBJECT,)
+            .unwrap()
+            .is_empty());
+
+        mark_receipt_scan_window(&store, &claim.window_key, 200, &[]).unwrap();
+        assert_eq!(
+            store
+                .completed_scan_ranges(43114, "receipts", DISCOVERY_SCAN_TYPE, DISCOVERY_SUBJECT,)
+                .unwrap(),
+            vec![(100, 200)]
         );
     }
 
@@ -923,8 +1017,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn failed_getlogs_scan_does_not_advance_watermark() {
+    async fn failed_getlogs_scan_records_failed_window_without_completing_coverage() {
         use crate::progress::NoopProgress;
+        use rusqlite::params;
         use serde_json::{json, Value};
         use wiremock::matchers::method;
         use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -972,7 +1067,7 @@ mod tests {
         config.output.db_path = path.to_string_lossy().into_owned();
         config.from_block = Some(51);
         config.to_block = Some(60);
-        let opts = DiscoverOpts {
+        let mut opts = DiscoverOpts {
             source: "onchain".to_string(),
             batch_size: 10,
             factory_batch_size: Some(10),
@@ -994,6 +1089,64 @@ mod tests {
             Some((40, 50)),
             "failed ranges must remain retryable"
         );
+        {
+            let conn = cache.raw_connection_for_test();
+            let (state, coverage, cursor, last_error): (
+                String,
+                String,
+                Option<i64>,
+                Option<String>,
+            ) = conn
+                .query_row(
+                    "SELECT state, coverage, cursor_block, last_error FROM scan_window
+                     WHERE chain_id = 43114 AND source = 'getlogs'
+                       AND scan_type = ?1 AND subject = ?2",
+                    params![DISCOVERY_SCAN_TYPE, DISCOVERY_SUBJECT],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .unwrap();
+            assert_eq!(state, "failed");
+            assert_eq!(coverage, "unknown");
+            assert_eq!(cursor, None);
+            assert_eq!(last_error.as_deref(), Some("scan failed; see job log"));
+            assert!(!last_error.unwrap().contains(&server.uri()));
+        }
+        assert!(cache
+            .completed_scan_ranges(43114, "getlogs", DISCOVERY_SCAN_TYPE, DISCOVERY_SUBJECT,)
+            .unwrap()
+            .is_empty());
+
+        let success_server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(move |request: &wiremock::Request| {
+                let call: Value = serde_json::from_slice(&request.body).unwrap();
+                let id = call["id"].clone();
+                let result = if call["method"] == "eth_blockNumber" {
+                    json!("0x100")
+                } else {
+                    json!([])
+                };
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": result,
+                }))
+            })
+            .mount(&success_server)
+            .await;
+        config.rpc.rpc_url = Some(success_server.uri());
+        opts.incremental = true;
+        let retry = job_discover(&config, &opts, &NoopProgress)
+            .await
+            .expect("failed range must be retryable");
+        assert_eq!(retry.pools_found, 0);
+        assert_eq!(
+            cache
+                .completed_scan_ranges(43114, "getlogs", DISCOVERY_SCAN_TYPE, DISCOVERY_SUBJECT,)
+                .unwrap(),
+            vec![(51, 60)]
+        );
+        assert_eq!(cache.discovery_watermark().unwrap(), Some((40, 50)));
     }
 
     #[test]
