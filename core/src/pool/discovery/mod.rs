@@ -673,6 +673,7 @@ async fn get_logs_split_recursive(
     }
     let range = to - from + 1;
     if range <= MIN_SPLIT_BATCH {
+        let mut last_err = None;
         for attempt in 0..MAX_RETRIES {
             if attempt > 0 {
                 tokio::time::sleep(Duration::from_secs(3)).await;
@@ -701,11 +702,14 @@ async fn get_logs_split_recursive(
                         attempt + 1,
                         MAX_RETRIES
                     );
+                    last_err = Some(e);
                 }
             }
         }
-        tracing::warn!("Skipping range {from}..{to} after {} retries", MAX_RETRIES);
-        return Ok(Vec::new());
+        if let Some(error) = last_err {
+            return Err(error);
+        }
+        anyhow::bail!("get_logs split retry loop for {from}..{to} exited without a result");
     }
     let mid = from + range / 2 - 1;
     let left_f = base_filter.clone().from_block(from).to_block(mid);
@@ -750,6 +754,7 @@ pub(super) struct ScanBatchResult {
     pub(super) active_blocks: HashSet<u64>,
     pub(super) pool_hits: PoolHits,
     pub(super) factory_pools: HashMap<Address, DiscoveredPool>,
+    pub(super) errors: Vec<anyhow::Error>,
 }
 
 impl ScanBatchResult {
@@ -759,6 +764,7 @@ impl ScanBatchResult {
     /// first-wins semantics as the old shared mutable maps.
     pub(super) fn merge(&mut self, other: Self) {
         self.active_blocks.extend(other.active_blocks);
+        self.errors.extend(other.errors);
         for (addr, hit) in other.pool_hits {
             self.pool_hits.entry(addr).or_insert(hit);
         }
@@ -818,6 +824,7 @@ async fn scan_factory_creation_events_pinned(
             tracing::warn!(
                 "Factory scan failed for {from_block}..{to_block} (topic {topic}): {e:#}"
             );
+            out.errors.push(e);
         }
     }
     out
@@ -1072,28 +1079,22 @@ pub async fn discover_pools(
     let mut factory_pools: HashMap<Address, DiscoveredPool> = HashMap::new();
 
     for result in shard_results {
-        match result {
-            Ok((shard_pools, shard_active)) => {
-                active_blocks.extend(shard_active);
-                // pool_hits and factory_pools are not returned from shard,
-                // so we collect them from the pools
-                for pool in shard_pools {
-                    let addr = pool.address;
-                    let entry = pool_hits.entry(addr).or_insert(PoolHit {
-                        dex_type: pool.dex_type,
-                        pool_id: pool.pool_id,
-                        tokens: None,
-                        first_seen_block: pool.creation_block,
-                    });
-                    if pool.creation_block > 0 && pool.creation_block < entry.first_seen_block {
-                        entry.first_seen_block = pool.creation_block;
-                    }
-                    factory_pools.entry(addr).or_insert(pool);
-                }
+        let (shard_pools, shard_active) = result?;
+        active_blocks.extend(shard_active);
+        // pool_hits and factory_pools are not returned from shard,
+        // so we collect them from the pools
+        for pool in shard_pools {
+            let addr = pool.address;
+            let entry = pool_hits.entry(addr).or_insert(PoolHit {
+                dex_type: pool.dex_type,
+                pool_id: pool.pool_id,
+                tokens: None,
+                first_seen_block: pool.creation_block,
+            });
+            if pool.creation_block > 0 && pool.creation_block < entry.first_seen_block {
+                entry.first_seen_block = pool.creation_block;
             }
-            Err(e) => {
-                tracing::warn!("Shard failed: {e:#}");
-            }
+            factory_pools.entry(addr).or_insert(pool);
         }
     }
 
@@ -1526,8 +1527,9 @@ async fn scan_activity_window(
                 Err(e2) => {
                     tracing::warn!(
                         "Activity scan split also failed for blocks {from}..{to}: {e2:#}. \
-                         Skipping batch."
+                         Marking the window incomplete."
                     );
+                    result.errors.push(e2);
                 }
             }
         }
@@ -1656,6 +1658,7 @@ async fn discover_pools_shard(
         }
 
         // ── DEX activity scan (parallel only on an unlimited provider) ──
+        let mut scan_errors = Vec::new();
         let activity = scan_activity_windows(
             rpc,
             &dex_activity_topics,
@@ -1665,6 +1668,7 @@ async fn discover_pools_shard(
         )
         .await;
         active_blocks.extend(activity.active_blocks);
+        scan_errors.extend(activity.errors);
         for (addr, hit) in activity.pool_hits {
             pool_hits.entry(addr).or_insert(hit);
         }
@@ -1698,12 +1702,16 @@ async fn discover_pools_shard(
         let scanner_results = join_all(scanners).await;
         for result in scanner_results {
             active_blocks.extend(result.active_blocks);
+            scan_errors.extend(result.errors);
             for (addr, hit) in result.pool_hits {
                 pool_hits.entry(addr).or_insert(hit);
             }
             for (addr, pool) in result.factory_pools {
                 factory_pools.entry(addr).or_insert(pool);
             }
+        }
+        if let Some(error) = scan_errors.pop() {
+            anyhow::bail!("getLogs discovery failed for blocks {current}..{batch_end}: {error:#}");
         }
 
         if let Some(ref f) = on_batch {

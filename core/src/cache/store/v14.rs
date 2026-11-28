@@ -239,7 +239,8 @@ pub(super) fn migrate_v13_to_v14(conn: &Connection, chain_id: u64) -> anyhow::Re
 
         create_schema(conn)?;
         conn.execute(
-            "INSERT OR IGNORE INTO registry_meta(key, value) VALUES ('chain_id', ?1)",
+            "INSERT INTO registry_meta(key, value) VALUES ('chain_id', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![chain_id.to_string()],
         )?;
         conn.execute(
@@ -358,6 +359,10 @@ pub(super) fn migrate_v13_to_v14(conn: &Connection, chain_id: u64) -> anyhow::Re
             }
         }
 
+        conn.execute_batch(
+            "DELETE FROM schema_version;
+             INSERT INTO schema_version(version) VALUES (14);",
+        )?;
         conn.execute_batch("COMMIT;")?;
         Ok(())
     })();

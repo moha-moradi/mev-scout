@@ -18,6 +18,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use alloy::primitives::{Address, B256, U256};
+use anyhow::Context;
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
@@ -69,12 +70,23 @@ impl SqliteStore {
 impl SqliteStore {
     /// Open (or create) a SQLite database at the given path.
     pub fn open(path: impl AsRef<Path>) -> anyhow::Result<Self> {
+        Self::open_internal(path, None)
+    }
+
+    /// Open a chain-specific cache, supplying the chain id before any legacy
+    /// v13 pool inventory is imported into the canonical namespace.
+    pub fn open_with_chain_id(path: impl AsRef<Path>, chain_id: u64) -> anyhow::Result<Self> {
+        anyhow::ensure!(chain_id > 0, "chain id must be non-zero");
+        Self::open_internal(path, Some(chain_id))
+    }
+
+    fn open_internal(path: impl AsRef<Path>, chain_id: Option<u64>) -> anyhow::Result<Self> {
         let conn = Connection::open(path)?;
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
         let store = SqliteStore {
             conn: Arc::new(Mutex::new(conn)),
         };
-        store.initialize_tables()?;
+        store.initialize_tables(chain_id)?;
         Ok(store)
     }
 
@@ -82,7 +94,7 @@ impl SqliteStore {
     const SCHEMA_VERSION: u64 = 14;
 
     /// Create the SQLite schema if it does not exist.
-    fn initialize_tables(&self) -> anyhow::Result<()> {
+    fn initialize_tables(&self, chain_id: Option<u64>) -> anyhow::Result<()> {
         let conn = self.conn();
         conn.execute_batch(
             "
@@ -239,32 +251,78 @@ impl SqliteStore {
         }
 
         if current_version < Self::SCHEMA_VERSION {
-            if v14::table_exists(&conn, "pool_info")? {
-                // A pre-seeded chain id (written by an earlier writer) keeps
-                // migrated identities in the correct namespace. Legacy files
-                // without that metadata stay in namespace 0 until rewritten.
-                let chain_id: u64 = if v14::table_exists(&conn, "registry_meta")? {
-                    let value: Option<String> = conn
-                        .query_row(
-                            "SELECT value FROM registry_meta WHERE key = 'chain_id'",
-                            [],
-                            |row| row.get(0),
-                        )
-                        .optional()?;
-                    value.and_then(|v| v.parse().ok()).unwrap_or(0)
-                } else {
-                    0
-                };
-                v14::migrate_v13_to_v14(&conn, chain_id)?;
+            let has_pool_info = v14::table_exists(&conn, "pool_info")?;
+            let legacy_pool_count = if has_pool_info {
+                conn.query_row("SELECT COUNT(*) FROM pool_info", [], |row| row.get::<_, i64>(0))?
             } else {
+                0
+            };
+            if has_pool_info && legacy_pool_count > 0 {
+                let existing_chain_id = Self::stored_chain_id(&conn)?;
+                let migration_chain_id = match chain_id {
+                    Some(chain_id) => {
+                        if let Some(existing) = existing_chain_id {
+                            anyhow::ensure!(
+                                existing == chain_id,
+                                "cache chain id {existing} does not match requested chain id {chain_id}"
+                            );
+                        }
+                        chain_id
+                    }
+                    None => existing_chain_id
+                        .filter(|id| *id > 0)
+                        .context(
+                            "legacy v13 pool cache has no trusted chain id; reopen with SqliteStore::open_with_chain_id",
+                        )?,
+                };
+                v14::migrate_v13_to_v14(&conn, migration_chain_id)?;
+            } else {
+                if has_pool_info {
+                    conn.execute_batch("DROP TABLE pool_info;")?;
+                }
                 v14::create_schema(&conn)?;
+                if let Some(chain_id) = chain_id {
+                    Self::write_chain_id(&conn, chain_id)?;
+                }
+                self.set_schema_version(&conn, Self::SCHEMA_VERSION)?;
             }
-            self.set_schema_version(&conn, Self::SCHEMA_VERSION)?;
         } else {
             // Idempotent: ensures views/triggers exist after an older v14 file.
             v14::create_schema(&conn)?;
+            if let Some(chain_id) = chain_id {
+                Self::write_chain_id(&conn, chain_id)?;
+            }
         }
 
+        Ok(())
+    }
+
+    fn stored_chain_id(conn: &Connection) -> anyhow::Result<Option<u64>> {
+        if !v14::table_exists(conn, "registry_meta")? {
+            return Ok(None);
+        }
+        let value: Option<String> = conn
+            .query_row(
+                "SELECT value FROM registry_meta WHERE key = 'chain_id'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(value.and_then(|v| v.parse().ok()))
+    }
+
+    fn write_chain_id(conn: &Connection, chain_id: u64) -> anyhow::Result<()> {
+        if let Some(existing) = Self::stored_chain_id(conn)? {
+            anyhow::ensure!(
+                existing == chain_id,
+                "cache chain id {existing} does not match requested chain id {chain_id}"
+            );
+        }
+        conn.execute(
+            "INSERT INTO registry_meta(key, value) VALUES ('chain_id', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            rusqlite::params![chain_id.to_string()],
+        )?;
         Ok(())
     }
 

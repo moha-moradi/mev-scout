@@ -349,7 +349,7 @@ async fn live_tag_parity_frozen_avax_window() -> anyhow::Result<()> {
     if std::env::var("MEV_SCOUT_PARITY_CACHE_DB").is_ok() {
         snapshot_cache(&env_path("MEV_SCOUT_PARITY_CACHE_DB", ""), &cache_path)?;
     }
-    let cache = SqliteStore::open(&cache_path)?;
+    let cache = SqliteStore::open_with_chain_id(&cache_path, 43114)?;
     let seeded = seed_registry(&cache, &explorer, from, to)?;
     eprintln!(
         "reference={} vendor={} newly_seeded={} output={}",

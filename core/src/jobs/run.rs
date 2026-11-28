@@ -62,7 +62,10 @@ pub async fn job_run(
     let setup = init_rpc(config, validation_result.chain_name, true).await?;
     let provider_configs = setup.provider_configs;
     let rpc = setup.rpc;
-    let cache = SqliteStore::open(config.effective_db_path(&validation_result.chain_name))?;
+    let cache = SqliteStore::open_with_chain_id(
+        config.effective_db_path(&validation_result.chain_name),
+        validation_result.chain_name.chain_id(),
+    )?;
 
     let resolver = RangeResolver::new(rpc.clone());
     let resolved = resolver.resolve(&validation_result.range_mode).await?;

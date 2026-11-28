@@ -468,11 +468,38 @@ impl super::SqliteStore {
     }
 
     /// Reorg invalidation. Network calls must happen before this method.
-    pub fn orphan_after_block(&self, chain_id: u64, ancestor: u64) -> anyhow::Result<usize> {
+    pub fn orphan_after_block(
+        &self,
+        chain_id: u64,
+        ancestor: u64,
+        old_head_hash: &str,
+        new_head_hash: &str,
+    ) -> anyhow::Result<usize> {
         let conn = self.conn();
         conn.execute_batch("BEGIN IMMEDIATE;")?;
         let result = (|| -> anyhow::Result<usize> {
             let now = v14::now_string();
+            let affected_windows: Vec<String> = {
+                let mut stmt = conn.prepare(
+                    "SELECT window_key FROM scan_window
+                     WHERE chain_id = ?1 AND to_block > ?2",
+                )?;
+                let rows = stmt.query_map(params![chain_id as i64, ancestor as i64], |row| {
+                    row.get::<_, String>(0)
+                })?;
+                rows.collect::<Result<Vec<_>, _>>()?
+            };
+            let affected_pools: Vec<String> = {
+                let mut stmt = conn.prepare(
+                    "SELECT DISTINCT pool_key FROM pool_observation
+                     WHERE chain_id = ?1 AND valid = 1 AND block_number > ?2",
+                )?;
+                let rows = stmt.query_map(params![chain_id as i64, ancestor as i64], |row| {
+                    row.get::<_, String>(0)
+                })?;
+                rows.collect::<Result<Vec<_>, _>>()?
+            };
+
             let orphaned = conn.execute(
                 "UPDATE pool_observation SET valid = 0, orphaned_at = ?1
                  WHERE chain_id = ?2 AND valid = 1 AND block_number > ?3",
@@ -485,15 +512,66 @@ impl super::SqliteStore {
                    AND state IN ('complete', 'partial', 'failed', 'running')",
                 params![now, chain_id as i64, ancestor as i64],
             )?;
+
             let revision = self.bump_revision(&conn)?;
+            for pool_key in affected_pools {
+                let has_authoritative_evidence: bool = conn.query_row(
+                    "SELECT EXISTS(
+                         SELECT 1 FROM pool_observation
+                         WHERE pool_key = ?1 AND valid = 1
+                           AND authority IN ('onchain', 'registry')
+                     )",
+                    params![pool_key],
+                    |row| row.get(0),
+                )?;
+                let (identity_state, validation_state, admission_reason) =
+                    if has_authoritative_evidence {
+                        ("canonical", "observed", None)
+                    } else {
+                        (
+                            "provisional",
+                            "unverified",
+                            Some("requires on-chain verification after reorg"),
+                        )
+                    };
+                conn.execute(
+                    "UPDATE pool_identity
+                     SET identity_state = ?1, registry_revision = ?2
+                     WHERE pool_key = ?3",
+                    params![identity_state, revision as i64, pool_key],
+                )?;
+                conn.execute(
+                    "UPDATE pool_status
+                     SET validation_state = ?1, quoteable = 0,
+                         simulation_ready = 0, execution_ready = 0,
+                         admission_reason = ?2, registry_revision = ?3,
+                         updated_at = ?4
+                     WHERE pool_key = ?5",
+                    params![
+                        validation_state,
+                        admission_reason,
+                        revision as i64,
+                        now,
+                        pool_key
+                    ],
+                )?;
+            }
+
             conn.execute(
-                "UPDATE pool_identity SET registry_revision = ?1",
-                params![revision as i64],
+                "INSERT INTO reorg_event
+                 (chain_id, detected_at, old_head_hash, new_head_hash,
+                  common_ancestor, affected_windows_json, status)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'completed')",
+                params![
+                    chain_id as i64,
+                    now,
+                    old_head_hash,
+                    new_head_hash,
+                    ancestor.to_string(),
+                    serde_json::to_string(&affected_windows)?,
+                ],
             )?;
-            conn.execute(
-                "UPDATE pool_status SET registry_revision = ?1",
-                params![revision as i64],
-            )?;
+            conn.execute_batch("COMMIT;")?;
             Ok(orphaned)
         })();
         if result.is_err() {

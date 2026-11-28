@@ -49,6 +49,14 @@ fn v13_fixture(path: &Path, rows: &[PoolInfo], seed_version: bool, sparse: bool)
         DROP TRIGGER IF EXISTS pool_info_legacy_complete_no_delete;
         DROP VIEW IF EXISTS pool_info;
         DROP VIEW IF EXISTS pool_info_legacy_complete;
+        CREATE TABLE pool_info AS
+        SELECT address, token0, token1, fee, dex_type, tick_spacing, creation_block,
+               pool_id, factory, is_stable, underlying_tokens, balancer_pool_type,
+               hook_address, bin_step, maturity_timestamp, dex_name,
+               token0_symbol, token1_symbol, tvl_usd, volume_usd_24h,
+               volume_usd_30d, derivation_version
+        FROM pool_legacy_snapshot WHERE 0;
+        DROP TABLE IF EXISTS pool_info_v13_archive;
         DROP TABLE IF EXISTS pool_role;
         DROP TABLE IF EXISTS pool_observation;
         DROP TABLE IF EXISTS pool_identity;
@@ -57,7 +65,6 @@ fn v13_fixture(path: &Path, rows: &[PoolInfo], seed_version: bool, sparse: bool)
         DROP TABLE IF EXISTS reorg_event;
         DROP TABLE IF EXISTS registry_meta;
         DROP TABLE IF EXISTS pool_legacy_snapshot;
-        ALTER TABLE pool_info_v13_archive RENAME TO pool_info;
         DELETE FROM schema_version;
         ",
     )
@@ -138,24 +145,6 @@ fn v13_fixture(path: &Path, rows: &[PoolInfo], seed_version: bool, sparse: bool)
     drop(conn);
 }
 
-/// Pre-seed the chain id so the v14 import uses the real chain namespace
-/// instead of the default `0` used when opening a brand-new file.
-fn seed_chain_id(path: &Path, chain_id: u64) {
-    let conn = Connection::open(path).unwrap();
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS registry_meta (
-             key   TEXT PRIMARY KEY,
-             value TEXT NOT NULL
-         );",
-    )
-    .unwrap();
-    conn.execute(
-        "INSERT OR REPLACE INTO registry_meta(key, value) VALUES ('chain_id', ?1)",
-        params![chain_id.to_string()],
-    )
-    .unwrap();
-}
-
 fn legacy_rows() -> Vec<PoolInfo> {
     vec![
         PoolInfo {
@@ -188,7 +177,7 @@ fn migration_preserves_every_legacy_row_without_auto_admission() {
     let rows = legacy_rows();
     v13_fixture(&path, &rows, true, false);
 
-    let store = SqliteStore::open(&path).unwrap();
+    let store = SqliteStore::open_with_chain_id(&path, 43114).unwrap();
     let listed = store.list_discovered_pools().unwrap();
     assert_eq!(listed.len(), 2, "no legacy row may be dropped");
     assert_eq!(store.registry_revision(), 1);
@@ -242,16 +231,110 @@ fn migration_preserves_every_legacy_row_without_auto_admission() {
 }
 
 #[test]
+fn migration_requires_explicit_chain_id_for_legacy_cache() {
+    let path = temp_db("missing-chain");
+    let rows = legacy_rows();
+    v13_fixture(&path, &rows, true, false);
+
+    let error = match SqliteStore::open(&path) {
+        Ok(_) => panic!("legacy migration must not guess chain id 0"),
+        Err(error) => error,
+    };
+    assert!(error.to_string().contains("trusted chain id"));
+
+    let conn = Connection::open(&path).unwrap();
+    let version: i64 = conn
+        .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 13);
+    let is_table: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='pool_info'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(is_table, 1);
+    drop(conn);
+
+    let store = SqliteStore::open_with_chain_id(&path, 43114).unwrap();
+    assert_eq!(store.chain_id(), 43114);
+    let conn = store.raw_connection_for_test();
+    let wrong_chain: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pool_identity WHERE chain_id != 43114",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        wrong_chain, 0,
+        "legacy identities must use the explicit chain id"
+    );
+}
+
+#[test]
+fn migration_version_stamp_failure_rolls_back_entire_import() {
+    let path = temp_db("stamp-rollback");
+    let rows = legacy_rows();
+    v13_fixture(&path, &rows, true, false);
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER fail_v14_stamp
+             BEFORE INSERT ON schema_version
+             WHEN NEW.version = 14
+             BEGIN
+                 SELECT RAISE(ABORT, 'forced schema stamp failure');
+             END;",
+        )
+        .unwrap();
+    }
+
+    assert!(SqliteStore::open_with_chain_id(&path, 43114).is_err());
+
+    let conn = Connection::open(&path).unwrap();
+    let version: i64 = conn
+        .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 13, "failed stamp must preserve the old version");
+    let is_table: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='pool_info'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(is_table, 1, "the committed import must be rolled back");
+    let archive: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='pool_info_v13_archive'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(archive, 0);
+    let identities: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='pool_identity'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(identities, 0, "partial v14 tables must not survive");
+}
+
+#[test]
 fn migration_sparse_v13_with_unseeded_version_is_idempotent() {
     let path = temp_db("sparse");
     let rows = legacy_rows();
     v13_fixture(&path, &rows, false, true);
 
-    let store = SqliteStore::open(&path).unwrap();
+    let store = SqliteStore::open_with_chain_id(&path, 43114).unwrap();
     assert_eq!(store.list_discovered_pools().unwrap().len(), 2);
     drop(store);
 
-    let store = SqliteStore::open(&path).unwrap();
+    let store = SqliteStore::open_with_chain_id(&path, 43114).unwrap();
     assert_eq!(store.list_discovered_pools().unwrap().len(), 2);
 
     let conn = Connection::open(&path).unwrap();
@@ -284,7 +367,7 @@ fn migration_crash_rollback_leaves_original_v13_readable() {
     }
 
     assert!(
-        SqliteStore::open(&path).is_err(),
+        SqliteStore::open_with_chain_id(&path, 43114).is_err(),
         "a malformed legacy row must abort the v14 import"
     );
 
@@ -333,9 +416,8 @@ fn legacy_singleton_rows_stay_address_keyed_with_provisional_role() {
         ..Default::default()
     }];
     v13_fixture(&path, &rows, true, false);
-    seed_chain_id(&path, 43114);
 
-    let store = SqliteStore::open(&path).unwrap();
+    let store = SqliteStore::open_with_chain_id(&path, 43114).unwrap();
     let key = PoolKey::EvmPool {
         chain_id: 43114,
         address: synthetic,
@@ -378,9 +460,8 @@ fn old_readers_read_migrated_view_without_auto_admission() {
     let path = temp_db("old-readers");
     let rows = legacy_rows();
     v13_fixture(&path, &rows, true, false);
-    seed_chain_id(&path, 43114);
 
-    let store = SqliteStore::open(&path).unwrap();
+    let store = SqliteStore::open_with_chain_id(&path, 43114).unwrap();
     assert_eq!(store.pool_count().unwrap(), 2);
     assert_eq!(store.list_discovered_pools().unwrap().len(), 2);
     assert!(store
@@ -668,9 +749,9 @@ fn status_upgrade_bumps_revision_but_repeated_evidence_does_not() {
 }
 
 #[test]
-fn reorg_orphans_observations_and_bumps_revision() {
-    let store = SqliteStore::open(":memory:").unwrap();
-    store.set_chain_id(43114).unwrap();
+fn reorg_orphans_observations_rewinds_windows_and_persists_event() {
+    let path = temp_db("reorg");
+    let store = SqliteStore::open_with_chain_id(&path, 43114).unwrap();
     store
         .put_discovered_pool_with_source(
             &PoolInfo {
@@ -687,11 +768,189 @@ fn reorg_orphans_observations_and_bumps_revision() {
             "onchain",
         )
         .unwrap();
+    let claim = store
+        .claim_window(43114, "receipts", "backfill", "0xmanager", 100, 200)
+        .unwrap();
+    store
+        .mark_window(
+            &claim.window_key,
+            "complete",
+            "exhaustive",
+            Some(200),
+            Some("0xold"),
+            None,
+        )
+        .unwrap();
+    {
+        let conn = store.raw_connection_for_test();
+        conn.execute(
+            "UPDATE pool_status SET quoteable = 1, simulation_ready = 1, execution_ready = 1",
+            [],
+        )
+        .unwrap();
+    }
     let before = store.registry_revision();
 
-    assert_eq!(store.orphan_after_block(43114, 100).unwrap(), 1);
+    assert_eq!(
+        store
+            .orphan_after_block(43114, 100, "0xold", "0xnew")
+            .unwrap(),
+        1
+    );
     assert!(store.registry_revision() > before);
 
+    {
+        let conn = store.raw_connection_for_test();
+        let valid: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pool_observation WHERE valid = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(valid, 0);
+        let (identity, validation, ready): (String, String, i64) = conn
+            .query_row(
+                "SELECT i.identity_state, s.validation_state,
+                        s.quoteable + s.simulation_ready + s.execution_ready
+                 FROM pool_identity i JOIN pool_status s USING (pool_key)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(identity, "provisional");
+        assert_eq!(validation, "unverified");
+        assert_eq!(ready, 0, "reorg must suspend stale readiness");
+        let window_state: String = conn
+            .query_row(
+                "SELECT state FROM scan_window WHERE window_key = ?1",
+                params![claim.window_key],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(window_state, "pending");
+        let (old, new, ancestor, status, windows): (String, String, String, String, String) = conn
+            .query_row(
+                "SELECT old_head_hash, new_head_hash, common_ancestor, status,
+                        affected_windows_json
+                 FROM reorg_event",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .unwrap();
+        assert_eq!(old, "0xold");
+        assert_eq!(new, "0xnew");
+        assert_eq!(ancestor, "100");
+        assert_eq!(status, "completed");
+        assert!(windows.contains(&claim.window_key));
+    }
+
+    drop(store);
+    let reopened = SqliteStore::open_with_chain_id(&path, 43114).unwrap();
+    let conn = reopened.raw_connection_for_test();
+    let valid: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pool_observation WHERE valid = 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(valid, 0, "reorg transaction must survive reopen");
+    let events: i64 = conn
+        .query_row("SELECT COUNT(*) FROM reorg_event", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(events, 1);
+}
+
+#[test]
+fn reorg_keeps_authoritative_status_when_older_evidence_remains() {
+    let store = SqliteStore::open_with_chain_id(":memory:", 43114).unwrap();
+    let pool = PoolInfo {
+        address: address!("1234567890123456789012345678901234567890"),
+        token0: Address::repeat_byte(0xaa),
+        token1: Address::repeat_byte(0xbb),
+        fee: 500,
+        dex_type: DexType::UniswapV3,
+        creation_block: 50,
+        ..Default::default()
+    };
+    store
+        .put_discovered_pool_with_source(&pool, "receipts", "factory_scan", "onchain")
+        .unwrap();
+    let mut newer = pool.clone();
+    newer.creation_block = 120;
+    store
+        .put_discovered_pool_with_source(&newer, "receipts", "factory_scan", "onchain")
+        .unwrap();
+
+    assert_eq!(
+        store
+            .orphan_after_block(43114, 100, "0xold", "0xnew")
+            .unwrap(),
+        1
+    );
+    let conn = store.raw_connection_for_test();
+    let (identity, validation): (String, String) = conn
+        .query_row(
+            "SELECT i.identity_state, s.validation_state
+             FROM pool_identity i JOIN pool_status s USING (pool_key)",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(identity, "canonical");
+    assert_eq!(validation, "observed");
+}
+
+#[test]
+fn reorg_failure_rolls_back_invalidation_and_revision() {
+    let store = SqliteStore::open_with_chain_id(":memory:", 43114).unwrap();
+    store
+        .put_discovered_pool_with_source(
+            &PoolInfo {
+                address: address!("1234567890123456789012345678901234567890"),
+                token0: Address::repeat_byte(0xaa),
+                token1: Address::repeat_byte(0xbb),
+                fee: 500,
+                dex_type: DexType::UniswapV3,
+                creation_block: 120,
+                ..Default::default()
+            },
+            "receipts",
+            "factory_scan",
+            "onchain",
+        )
+        .unwrap();
+    let claim = store
+        .claim_window(43114, "receipts", "backfill", "0xmanager", 100, 200)
+        .unwrap();
+    store
+        .mark_window(
+            &claim.window_key,
+            "complete",
+            "exhaustive",
+            Some(200),
+            Some("0xold"),
+            None,
+        )
+        .unwrap();
+    {
+        let conn = store.raw_connection_for_test();
+        conn.execute_batch(
+            "CREATE TRIGGER fail_reorg_event
+             BEFORE INSERT ON reorg_event
+             BEGIN
+                 SELECT RAISE(ABORT, 'forced reorg failure');
+             END;",
+        )
+        .unwrap();
+    }
+    let before = store.registry_revision();
+
+    assert!(store
+        .orphan_after_block(43114, 100, "0xold", "0xnew")
+        .is_err());
+    assert_eq!(store.registry_revision(), before);
     let conn = store.raw_connection_for_test();
     let valid: i64 = conn
         .query_row(
@@ -700,7 +959,15 @@ fn reorg_orphans_observations_and_bumps_revision() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(valid, 0);
+    assert_eq!(valid, 1);
+    let window_state: String = conn
+        .query_row(
+            "SELECT state FROM scan_window WHERE window_key = ?1",
+            params![claim.window_key],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(window_state, "complete");
 }
 
 #[test]

@@ -133,9 +133,8 @@ pub fn load_pool_registry(config: &Config, chain: &ChainName) -> PoolRegistry {
     let mut health = RegistryHealth::default();
     // Bounded sample of rows whose skim-eligibility class would change.
     let mut stale: Vec<(Address, DexType, DexType)> = Vec::new();
-    match SqliteStore::open(config.effective_db_path(chain)) {
+    match SqliteStore::open_with_chain_id(config.effective_db_path(chain), chain.chain_id()) {
         Ok(cache) => {
-            let _ = cache.set_chain_id(chain.chain_id());
             match cache.list_discovered_pools() {
                 Ok(pools) => {
                     for mut p in pools {

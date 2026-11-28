@@ -56,7 +56,7 @@ fn main() -> anyhow::Result<()> {
     });
 
     let db_path = config.effective_db_path(&chain_name);
-    let cache = SqliteStore::open(db_path)?;
+    let cache = SqliteStore::open_with_chain_id(db_path, chain_id)?;
 
     let replayer = BlockReplayer::new(handle.clone(), cache.clone(), rpc.clone(), chain_id);
     let (block, txs) = replayer.load_block_data(block_num)?;

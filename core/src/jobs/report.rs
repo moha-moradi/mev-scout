@@ -29,8 +29,11 @@ pub async fn job_report(
 ) -> anyhow::Result<ReportOutcome> {
     let (chain_name, _) = validation::resolve_chain(config).context("invalid configuration")?;
 
-    let cache = SqliteStore::open(config.effective_db_path(&chain_name))
-        .with_context(|| "failed to open run-history db")?;
+    let cache = SqliteStore::open_with_chain_id(
+        config.effective_db_path(&chain_name),
+        chain_name.chain_id(),
+    )
+    .with_context(|| "failed to open run-history db")?;
 
     let run_id = match &opts.run_id {
         Some(id) => id.clone(),

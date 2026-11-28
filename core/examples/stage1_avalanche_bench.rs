@@ -938,7 +938,7 @@ async fn run_poll_receipts(
         "{}/cache/stage1-{}-{from}-{to}-run{iteration}-poll.sqlite",
         args.out_dir, method.name
     );
-    let cache = match SqliteStore::open(&db_path) {
+    let cache = match SqliteStore::open_with_chain_id(&db_path, CHAIN_ID) {
         Ok(c) => c,
         Err(e) => {
             return failed_run(

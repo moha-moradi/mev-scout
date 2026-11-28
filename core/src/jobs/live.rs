@@ -510,7 +510,10 @@ impl<'a> LiveContext<'a> {
         gate: LiveGateConfig,
     ) -> anyhow::Result<LiveContext<'a>> {
         let chain_name = validation.chain_name;
-        let cache = SqliteStore::open(config.effective_db_path(&chain_name))?;
+        let cache = SqliteStore::open_with_chain_id(
+            config.effective_db_path(&chain_name),
+            chain_name.chain_id(),
+        )?;
         let tip = rpc
             .get_block_number()
             .await

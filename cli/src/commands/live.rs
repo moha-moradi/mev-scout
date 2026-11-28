@@ -35,7 +35,7 @@ pub fn deadline_from(
 fn open_cache(config: &Config) -> Option<SqliteStore> {
     let (chain, _) = mev_scout_core::config::validation::resolve_chain(config).ok()?;
     let path = config.effective_db_path(&chain);
-    match SqliteStore::open(&path) {
+    match SqliteStore::open_with_chain_id(&path, chain.chain_id()) {
         Ok(store) => Some(store),
         Err(e) => {
             tracing::warn!("bootstrap: cannot open cache {}: {e:#}", path);

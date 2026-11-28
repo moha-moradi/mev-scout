@@ -262,11 +262,8 @@ async fn scan_onchain(
             Ok((pools, active_blocks))
         }
         Err(e) => {
-            if progress.cancelled() {
-                return Err(e);
-            }
             progress.log(&format!("  On-chain pool discovery failed: {e:#}"));
-            Ok((Vec::new(), std::collections::HashSet::new()))
+            Err(e)
         }
     }
 }
@@ -377,8 +374,7 @@ pub async fn job_discover(
         resolve_scan_window(&rpc, config, &chain_config, chain_name, is_remote_only).await?;
 
     let cache_path = config.effective_db_path(&chain_name);
-    let cache = SqliteStore::open(&cache_path)?;
-    cache.set_chain_id(chain_id)?;
+    let cache = SqliteStore::open_with_chain_id(&cache_path, chain_id)?;
 
     let mut token_cache = TokenCache::warm(chain_id);
     match TokenCache::load(&cache) {
@@ -924,6 +920,80 @@ mod tests {
         assert_eq!(got.dex_type, DexType::UniswapV3);
         assert_eq!(got.fee, 500);
         assert_eq!(got.creation_block, 100);
+    }
+
+    #[tokio::test]
+    async fn failed_getlogs_scan_does_not_advance_watermark() {
+        use crate::progress::NoopProgress;
+        use serde_json::{json, Value};
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(move |request: &wiremock::Request| {
+                let call: Value = serde_json::from_slice(&request.body).unwrap();
+                let id = call["id"].clone();
+                if call["method"] == "eth_blockNumber" {
+                    ResponseTemplate::new(200).set_body_json(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": "0x100",
+                    }))
+                } else {
+                    ResponseTemplate::new(200).set_body_json(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": { "code": -32000, "message": "forced getLogs failure" },
+                    }))
+                }
+            })
+            .mount(&server)
+            .await;
+
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "mev_scout_getlogs_failure_{}_{nonce}.sqlite",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let cache = SqliteStore::open_with_chain_id(&path, 43114).unwrap();
+        cache.note_discovery_scan(40, 50).unwrap();
+        drop(cache);
+
+        let mut config = Config::default();
+        config.chain = ChainName::Avalanche;
+        config.rpc.rpc_url = Some(server.uri());
+        config.rpc.rpc_urls.clear();
+        config.rpc.rps_limit = 0.0;
+        config.output.db_path = path.to_string_lossy().into_owned();
+        config.from_block = Some(51);
+        config.to_block = Some(60);
+        let opts = DiscoverOpts {
+            source: "onchain".to_string(),
+            batch_size: 10,
+            factory_batch_size: Some(10),
+            rpc_concurrency: 1,
+            health_check: false,
+            resolve_remote_metadata: false,
+            ..Default::default()
+        };
+
+        let result = job_discover(&config, &opts, &NoopProgress).await;
+        assert!(
+            result.is_err(),
+            "failed getLogs must fail the discovery job"
+        );
+
+        let cache = SqliteStore::open_with_chain_id(&path, 43114).unwrap();
+        assert_eq!(
+            cache.discovery_watermark().unwrap(),
+            Some((40, 50)),
+            "failed ranges must remain retryable"
+        );
     }
 
     #[test]

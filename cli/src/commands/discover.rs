@@ -54,7 +54,7 @@ fn cache_is_populated(config: &Config) -> bool {
         return false;
     };
     let path = config.effective_db_path(&chain);
-    match mev_scout_core::cache::SqliteStore::open(&path) {
+    match mev_scout_core::cache::SqliteStore::open_with_chain_id(&path, chain.chain_id()) {
         Ok(store) => store.pool_count().unwrap_or(0) > 0,
         Err(e) => {
             tracing::debug!("could not open pool cache {}: {e:#}", path);
