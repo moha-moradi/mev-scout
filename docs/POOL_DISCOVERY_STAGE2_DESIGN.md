@@ -1,7 +1,7 @@
 # Stage 2 Design — Canonical Master Inventory and safe `v13 → v14` migration
 
-**Status:** design / compatibility contract for approval. No schema, application code, database, or configuration was changed by this document.  
-**Date:** 2026-11-28  
+**Status:** approved 2026-11-28 and implemented in commits `be68623`, `839b273`, `87322fc`; acceptance suite `core/tests/stage2_inventory.rs` (20 tests). §10 below records the decisions that were approved before implementation; it is kept as the contract history.
+**Date:** 2026-11-28 (implementation status updated 2026-11-29)
 **Authority:** `docs/POOL_DISCOVERY_REDESIGN_PLAN.md` §5.2–§5.4 and Stage 2 row (§6).  
 **Stage 1 decision:** PublicNode batched `eth_getBlockReceipts` is the chosen 30-day backfill backend; see `docs/benchmarks/avalanche-backfill-pilot.md`. The 30-day run itself is deliberately **not** a prerequisite for this design.
 

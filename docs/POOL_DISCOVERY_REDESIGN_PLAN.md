@@ -1,7 +1,7 @@
 # Pool Discovery Redesign — Audit & Implementation Plan
 
-**Status:** Stage 1 acquisition measurements are complete and recorded in `docs/benchmarks/avalanche-backfill-pilot.md`; PublicNode batched `eth_getBlockReceipts` is the selected backend (30-day run deferred). Stage 2 is approved and implemented per `docs/POOL_DISCOVERY_STAGE2_DESIGN.md`. Stage 3 and Stage 4 remain unstarted. No commit has been made for the current work; all changes are uncommitted.
-**Repository source baseline:** `a18f3e5`; current documentation baseline `df5a676`. These commits differ only by this plan document, not by `core/`, `cli/`, `Cargo.toml`, or `Cargo.lock`.
+**Status:** Stage 1 acquisition measurements are complete and recorded in `docs/benchmarks/avalanche-backfill-pilot.md`; PublicNode batched `eth_getBlockReceipts` is the selected backend (30-day run deferred). Stage 2 is approved, implemented and committed per `docs/POOL_DISCOVERY_STAGE2_DESIGN.md`. Stage 3 was approved on 2026-11-29 and is being implemented; Stage 4 remains unstarted.
+**Repository baseline:** documentation commits `df5a676`, `b0df5da`, `859a63d`; implementation commits `be68623` (v14 Master Inventory + Stage 1 harness), `839b273` (migration/reorg hardening), `87322fc` (per-source scan-window coverage). At the time of this update `HEAD = origin/main = 87322fc` with a clean working tree; see the approval log for subsequent Stage 3 commits.
 **Approved reduced-scope mapping:** Stage 1 = acquisition benchmark (Phase 1 subset); Stage 2 = canonical Master Inventory and safe v13→v14 migration (Phase 2 subset). The Stage 2 contract is `docs/POOL_DISCOVERY_STAGE2_DESIGN.md` §10. Stages 3 and 4 are deferred; no 30-day backfill has been run.
 **Verification date:** 2026-11-27. **Architecture preference addendum:** 2026-11-28. Important claims are cited to source files/tests or to recorded live probes. Unverified external sources and unmeasured acquisition backends are explicitly labelled.
 
@@ -887,6 +887,7 @@ The final system provides the broadest practically obtainable inventory of uniqu
 
 | 2026-11-28 | Stage 1 acquisition benchmark executed (1,000 and 10,000 blocks); PublicNode batched `eth_getBlockReceipts` selected. Report: `docs/benchmarks/avalanche-backfill-pilot.md`. The 30-day run was not executed. |
 | 2026-11-28 | User selected "only Stage 2". The five Stage 2 decisions in `docs/POOL_DISCOVERY_STAGE2_DESIGN.md` §10 were approved, including the §7 correctness fixes. |
-| 2026-11-28 | Stage 2 implemented: canonical `PoolKey`, v14 Master Inventory, atomic v13 import with read-only legacy views, observation/window/reorg APIs, source-aware adapters, revision bumps on reorg and status upgrades, and targeted decoder/retention/cap fixes. Acceptance suite: `core/tests/stage2_inventory.rs` (13 tests). No commit made. |
+| 2026-11-28 | Stage 2 implemented: canonical `PoolKey`, v14 Master Inventory, atomic v13 import with read-only legacy views, observation/window/reorg APIs, source-aware adapters, revision bumps on reorg and status upgrades, and targeted decoder/retention/cap fixes. Acceptance suite: `core/tests/stage2_inventory.rs` (20 tests after the two hardening commits). Committed in `be68623`, `839b273`, `87322fc` and pushed to `origin/main`. |
+| 2026-11-29 | User approved "sync docs + Stage 3". Stale status/baseline lines in this plan, `docs/POOL_DISCOVERY_STAGE2_DESIGN.md` and the Stage 1 report were corrected; Stage 3 implementation started. |
 
-**Next action:** none inside the approved scope. Stage 3/4 and the full 30-day backfill require a new explicit decision; no commit has been made.
+**Next action:** finish the approved Stage 3 slice (local continuous on-chain acquisition, per-source windows/cursors, and bootstrap-source fixes), then decide separately on Stage 4 and the 30-day backfill. The 30-day benchmark writes a JSON report and an isolated cache file; it does not by itself seed the production Master Inventory.

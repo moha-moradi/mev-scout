@@ -93,7 +93,7 @@ A 30-day factory-creation scan only finds pools created in that window. The init
 
 ## Gate
 
-Stage 1 is complete for decision purposes. The 30-day backfill itself has not been executed; execute it as the first approved action before Stage 2, using:
+Stage 1 is complete for decision purposes. Stage 2 has since been implemented and committed, so the 30-day run is a separately approved benchmark rather than a Stage 2 prerequisite. It has not been executed; when approved, run:
 
 ```bash
 cargo run -p mev-scout-core --example stage1_avalanche_bench -- \
