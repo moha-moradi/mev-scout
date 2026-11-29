@@ -42,12 +42,12 @@ struct Args {
 
 fn parse_args() -> anyhow::Result<Args> {
     let mut args = std::env::args().skip(1);
-    let method = args
-        .next()
-        .ok_or_else(|| anyhow::anyhow!("usage: pool_discovery_bench <M0|M1|M2|M3|M4|M5> <W1|W2|W3> [options]"))?;
-    let window = args
-        .next()
-        .ok_or_else(|| anyhow::anyhow!("usage: pool_discovery_bench <method> <W1|W2|W3> [options]"))?;
+    let method = args.next().ok_or_else(|| {
+        anyhow::anyhow!("usage: pool_discovery_bench <M0|M1|M2|M3|M4|M5> <W1|W2|W3> [options]")
+    })?;
+    let window = args.next().ok_or_else(|| {
+        anyhow::anyhow!("usage: pool_discovery_bench <method> <W1|W2|W3> [options]")
+    })?;
     let mut out = Args {
         method,
         window,
@@ -279,7 +279,7 @@ fn config_for(args: &Args, iteration: usize) -> anyhow::Result<Config> {
                 // Half the window: publicnode serves the recent half, Dwellir
                 // the older half. Hardcoding 1000 would make W1 single-peer.
                 match args.window.as_str() {
-                    "W2" => 302_400 / 2, // 7 days
+                    "W2" => 302_400 / 2,   // 7 days
                     "W3" => 1_296_000 / 2, // 30 days
                     _ => 1000 / 2,
                 }
@@ -299,7 +299,10 @@ fn config_for(args: &Args, iteration: usize) -> anyhow::Result<Config> {
 
     let db_dir = format!("{}/cache", args.out_dir);
     std::fs::create_dir_all(&db_dir)?;
-    config.output.db_path = format!("{db_dir}/{}-{}-run{iteration}.sqlite", args.method, args.window);
+    config.output.db_path = format!(
+        "{db_dir}/{}-{}-run{iteration}.sqlite",
+        args.method, args.window
+    );
     Ok(config)
 }
 
@@ -382,7 +385,12 @@ async fn run_once(args: &Args, iteration: usize) -> BenchRun {
         logs: Mutex::new(Vec::new()),
     };
     let started = Instant::now();
-    let result = job_discover(&config, &mev_scout_core::jobs::DiscoverOpts::from_config(&config), &progress).await;
+    let result = job_discover(
+        &config,
+        &mev_scout_core::jobs::DiscoverOpts::from_config(&config),
+        &progress,
+    )
+    .await;
     let elapsed_ms = started.elapsed().as_millis();
     let logs = progress.logs.lock().map(|g| g.clone()).unwrap_or_default();
     let errors = ErrorCounts::from_logs(&logs);
@@ -400,15 +408,27 @@ async fn run_once(args: &Args, iteration: usize) -> BenchRun {
             let metrics = OutcomeMetrics {
                 pools_total: outcome.pools_found,
                 dex_families,
-                pools_with_creation_block: outcome.pools.iter().filter(|p| p.creation_block > 0).count(),
+                pools_with_creation_block: outcome
+                    .pools
+                    .iter()
+                    .filter(|p| p.creation_block > 0)
+                    .count(),
                 token_complete: outcome
                     .pools
                     .iter()
                     .filter(|p| !p.token0.is_zero() && !p.token1.is_zero())
                     .count(),
                 fee_complete: outcome.pools.iter().filter(|p| p.fee > 0).count(),
-                tick_spacing_complete: outcome.pools.iter().filter(|p| p.tick_spacing.is_some()).count(),
-                dex_name_complete: outcome.pools.iter().filter(|p| p.dex_name.is_some()).count(),
+                tick_spacing_complete: outcome
+                    .pools
+                    .iter()
+                    .filter(|p| p.tick_spacing.is_some())
+                    .count(),
+                dex_name_complete: outcome
+                    .pools
+                    .iter()
+                    .filter(|p| p.dex_name.is_some())
+                    .count(),
                 tvl_usd_complete: outcome.pools.iter().filter(|p| p.tvl_usd.is_some()).count(),
                 active_blocks: outcome.active_blocks,
                 remote_count: outcome.remote_count,
@@ -458,7 +478,10 @@ async fn run_once(args: &Args, iteration: usize) -> BenchRun {
 async fn main() -> anyhow::Result<()> {
     let args = parse_args()?;
     anyhow::ensure!(
-        matches!(args.method.as_str(), "M0" | "M1" | "M2" | "M3" | "M4" | "M5"),
+        matches!(
+            args.method.as_str(),
+            "M0" | "M1" | "M2" | "M3" | "M4" | "M5"
+        ),
         "unknown method '{}' (expected M0..M5)",
         args.method
     );
@@ -466,7 +489,10 @@ async fn main() -> anyhow::Result<()> {
 
     let mut runs = Vec::new();
     for iteration in 1..=args.repeat {
-        eprintln!("== {} {} run {iteration}/{} ==", args.method, args.window, args.repeat);
+        eprintln!(
+            "== {} {} run {iteration}/{} ==",
+            args.method, args.window, args.repeat
+        );
         runs.push(run_once(&args, iteration).await);
     }
 
@@ -479,7 +505,11 @@ async fn main() -> anyhow::Result<()> {
         .collect();
     for run in &mut runs {
         if run.method != "M5" && !remote_addresses.is_empty() && !run.addresses.is_empty() {
-            let hits = run.addresses.iter().filter(|a| remote_addresses.contains(*a)).count();
+            let hits = run
+                .addresses
+                .iter()
+                .filter(|a| remote_addresses.contains(*a))
+                .count();
             run.overlap_with_remote = Some(hits as f64 / run.addresses.len() as f64);
         }
     }

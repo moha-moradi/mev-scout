@@ -18,11 +18,11 @@ use mev_scout_core::explorer::ingest::{
 };
 use mev_scout_core::explorer::store::ExplorerStore;
 use mev_scout_core::jobs::{init_rpc, load_pool_registry};
-use mev_scout_core::types::ChainName;
 use mev_scout_core::types::tags::{
     FUNDING_AAVE_V2, FUNDING_AAVE_V3, FUNDING_BALANCER_V2, FUNDING_FLASH_LOAN,
     FUNDING_LFJ_LB_FLASH, FUNDING_MORPHO_BLUE, FUNDING_UNIV3_FLASH, FUNDING_V2_FLASH_SWAP,
 };
+use mev_scout_core::types::ChainName;
 
 /// Single source of the classifier's tag vocabulary, shared with
 /// `scripts/tag_coverage.py`.

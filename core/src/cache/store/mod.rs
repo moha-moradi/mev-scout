@@ -12,11 +12,17 @@ pub(crate) mod inventory;
 pub(crate) mod manifests;
 pub(crate) mod pools;
 pub(crate) mod stage3;
+pub(crate) mod stage4;
 pub(crate) mod ticks;
 pub(crate) mod v14;
+pub(crate) mod v16;
 
 pub use inventory::ObservationContext;
 pub use stage3::{ScanCursorState, WindowFinalize, WindowFinalizeOutcome};
+pub use stage4::{
+    Admission, CapabilityEvidence, CapabilityState, MetricEvidence, QuoteProbe, Stage4Status,
+    ValidationEvidence, ValidationState,
+};
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -95,7 +101,7 @@ impl SqliteStore {
     }
 
     /// Current schema version. Increment when adding a migration below.
-    const SCHEMA_VERSION: u64 = 15;
+    const SCHEMA_VERSION: u64 = 16;
 
     /// Create the SQLite schema if it does not exist.
     fn initialize_tables(&self, chain_id: Option<u64>) -> anyhow::Result<()> {
@@ -272,6 +278,7 @@ impl SqliteStore {
                 // A v14 database has read-only views, not a legacy table. The
                 // v15 tables are additive; preserve every inventory row.
                 v14::migrate_v14_to_v15(&conn)?;
+                current_version = 15;
                 if let Some(chain_id) = chain_id {
                     Self::write_chain_id(&conn, chain_id)?;
                 }
@@ -310,6 +317,16 @@ impl SqliteStore {
             if let Some(chain_id) = chain_id {
                 Self::write_chain_id(&conn, chain_id)?;
             }
+        }
+
+        // Stage 4 is additive over v15. Every migration path above lands on
+        // v15 first (or creates a fresh v15 base), so this single upgrade keeps
+        // v13/v14/v15 files on one deterministic path.
+        if current_version < 16 {
+            v16::migrate_v15_to_v16(&conn)?;
+        } else {
+            // Re-assert idempotent DDL after any older v15 file was opened.
+            v16::create_schema(&conn)?;
         }
 
         Ok(())

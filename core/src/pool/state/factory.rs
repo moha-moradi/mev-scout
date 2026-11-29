@@ -84,6 +84,8 @@ impl PoolMeta {
             PoolState::UniswapV4(state) => PoolMeta {
                 address: addr,
                 dex_type: DexType::UniswapV4,
+                pool_id: state.info.pool_id,
+                factory: state.info.factory,
                 tick_spacing: state.info.tick_spacing_or_default(),
                 ..PoolMeta::defaults()
             },
@@ -113,6 +115,8 @@ impl PoolMeta {
             PoolState::Balancer(b) => PoolMeta {
                 address: addr,
                 dex_type: DexType::Balancer,
+                pool_id: b.pool_id.or(b.info.pool_id),
+                factory: b.info.factory,
                 balancer_pool_type: b.info.balancer_pool_type,
                 ..PoolMeta::defaults()
             },
@@ -146,6 +150,7 @@ impl PoolMeta {
     }
 }
 pub struct BalancerInit {
+    pub pool_id: [u8; 32],
     pub tokens: Vec<Address>,
     pub balances: Vec<u128>,
     pub weights: Vec<u128>,
@@ -613,6 +618,7 @@ impl PoolManager {
 
     fn apply_balancer_state(&mut self, addr: Address, init: BalancerInit) {
         let BalancerInit {
+            pool_id,
             tokens,
             balances,
             weights,
@@ -624,6 +630,10 @@ impl PoolManager {
             rate_providers,
         } = init;
         if let Some(PoolState::Balancer(state)) = self.pools.get_mut(&addr) {
+            // The full PoolId is identity evidence for singleton-capable
+            // Balancer pools; never drop it after vault state is hydrated.
+            state.pool_id = Some(pool_id);
+            state.info.pool_id = Some(pool_id);
             state.balances = balances;
             state.weights = weights;
             state.info.fee = fee_bps;
@@ -844,18 +854,21 @@ impl PoolManager {
 
     async fn init_v4_pool(
         rpc: &RpcClient,
-        pool: Address,
+        _pool: Address,
+        manager: Option<Address>,
+        pool_id: Option<[u8; 32]>,
         br: BlockRef,
-        tick_spacing: i32,
-        cache: Option<&SqliteStore>,
     ) -> Option<PoolInitResult> {
-        let (sqrt, tick, liq, ticks) =
-            Self::fetch_v3_state(rpc, pool, br, tick_spacing, cache).await?;
+        // A Uniswap V4 pool is a synthetic address. Reading `slot0()` there
+        // reads nothing: state lives in the PoolManager under the full PoolId.
+        let manager = manager?;
+        let pool_id = pool_id?;
+        let (sqrt, tick, liq) = Self::fetch_infinity_cl_state(rpc, manager, pool_id, br).await?;
         Some(PoolInitResult::V4State {
             sqrt_price_x96: sqrt,
             tick,
             liquidity: liq,
-            initialized_ticks: ticks,
+            initialized_ticks: std::collections::BTreeMap::new(),
         })
     }
 
@@ -942,7 +955,7 @@ impl PoolManager {
                 Self::init_v3_pool(ctx.rpc, pool, ctx.br, meta.tick_spacing, ctx.cache).await
             }
             DexType::UniswapV4 => {
-                Self::init_v4_pool(ctx.rpc, pool, ctx.br, meta.tick_spacing, ctx.cache).await
+                Self::init_v4_pool(ctx.rpc, pool, meta.factory, meta.pool_id, ctx.br).await
             }
             DexType::PancakeInfinity => {
                 Self::init_infinity_cl_pool(ctx.rpc, pool, meta.pool_id, meta.factory, ctx.br).await
@@ -1572,6 +1585,7 @@ impl PoolManager {
         };
 
         Ok(PoolInitResult::BalancerState(BalancerInit {
+            pool_id: *pool_id,
             tokens,
             balances,
             weights,
@@ -1624,16 +1638,17 @@ impl PoolManager {
                 }))
             }
             PoolState::UniswapV4(v4) => {
-                let spacing = v4.info.tick_spacing_or_default();
-                let (sqrt, tick, liq, ticks) =
-                    Self::fetch_v3_state(rpc, *addr, BlockRef::Number(block), spacing, None)
+                let manager = v4.info.factory?;
+                let pool_id = v4.info.pool_id?;
+                let (sqrt, tick, liq) =
+                    Self::fetch_infinity_cl_state(rpc, manager, pool_id, BlockRef::Number(block))
                         .await?;
                 Some(PoolState::UniswapV4(UniswapV4PoolState {
                     info: v4.info.clone(),
                     sqrt_price_x96: sqrt,
                     tick,
                     liquidity: liq,
-                    ticks,
+                    ticks: std::collections::BTreeMap::new(),
                     fee_growth_global_0_x128: U256::ZERO,
                     fee_growth_global_1_x128: U256::ZERO,
                 }))
@@ -1732,6 +1747,7 @@ impl PoolManager {
                 .ok()?;
                 match result {
                     PoolInitResult::BalancerState(BalancerInit {
+                        pool_id: _,
                         tokens,
                         balances,
                         weights,

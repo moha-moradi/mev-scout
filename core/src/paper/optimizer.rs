@@ -207,10 +207,7 @@ fn evaluate_split(
         }
 
         let mut combined = PoolManager::new();
-        for state in original_scratch
-            .values()
-            .chain(alt_scratch.values())
-        {
+        for state in original_scratch.values().chain(alt_scratch.values()) {
             combined.add_pool(state.clone());
         }
         let (native_gross, _) =
@@ -311,7 +308,8 @@ pub fn optimize(
     }
 
     best.map(|mut result| {
-        result.candidates_tried = tried + usize::from(result.split_route) * SPLIT_FRACTIONS_BPS.len();
+        result.candidates_tried =
+            tried + usize::from(result.split_route) * SPLIT_FRACTIONS_BPS.len();
         result
     })
 }
@@ -324,10 +322,7 @@ mod tests {
     fn candidate_grid_keeps_the_detector_size_and_deduplicates() {
         let sweep = AmountSweep::new(true, false);
         let amounts = sweep.candidate_amounts(1_000);
-        assert_eq!(
-            amounts,
-            vec![250, 500, 750, 1_000, 1_250, 1_500, 2_000]
-        );
+        assert_eq!(amounts, vec![250, 500, 750, 1_000, 1_250, 1_500, 2_000]);
     }
 
     #[test]
@@ -358,7 +353,8 @@ mod tests {
     /// A-04: the optimizer is inert unless explicitly enabled and seeded.
     #[test]
     fn optimize_returns_none_without_a_live_seeded_sweep() {
-        let mut opp = MevOpportunity::new(1, 0, crate::types::Strategy::TwoHopArb, Address::ZERO, 1);
+        let mut opp =
+            MevOpportunity::new(1, 0, crate::types::Strategy::TwoHopArb, Address::ZERO, 1);
         opp.input_amount = U256::from(1_000u128);
         let seeds = SimSeeds::new();
         let policy = SimPolicy {

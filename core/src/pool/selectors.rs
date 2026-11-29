@@ -48,7 +48,7 @@ selector!(GET_SWAP_FEE_PERCENTAGE, "getSwapFeePercentage()"); // 0x55c67628
 selector!(GET_AMPLIFICATION_PARAMETER, "getAmplificationParameter()"); // 0x6daccffa
 selector!(GET_SCALING_FACTORS, "getScalingFactors()"); // 0x1dd746ea
 selector!(GET_RATE_PROVIDER, "getRateProvider(uint256)"); // 0x48ade7b0
-// A-03: live flash-premium reads. These are distinct from the pool swap fee.
+                                                          // A-03: live flash-premium reads. These are distinct from the pool swap fee.
 selector!(AAVE_FLASHLOAN_PREMIUM_TOTAL, "FLASHLOAN_PREMIUM_TOTAL()"); // 0x074b2e43
 selector!(
     BALANCER_GET_PROTOCOL_FEES_COLLECTOR,

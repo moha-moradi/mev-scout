@@ -340,7 +340,10 @@ pub fn stamp_route_tags(
         // it names a canonical Avalanche venue. Generic fork types stay
         // untagged rather than being mislabelled as a specific venue.
         for swap in &swaps {
-            if let Some(name) = pm.get(&swap.pool).and_then(|p| p.info().dex_name.as_deref()) {
+            if let Some(name) = pm
+                .get(&swap.pool)
+                .and_then(|p| p.info().dex_name.as_deref())
+            {
                 if let Some(tag) = venue_tag_for_dex_name(name) {
                     opp.add_tag(tag);
                 }

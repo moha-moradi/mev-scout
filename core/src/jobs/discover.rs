@@ -17,8 +17,9 @@ use crate::pool::discovery::factory_enumeration::{
 use crate::pool::discovery::remote as remote_src;
 use crate::pool::discovery::source::DiscoveryAdapter;
 use crate::pool::discovery::{
-    DiscoveredPool, DiscoveryConfig, DiscoveryRuntimeOpts, ResolvedFactories,
+    validate_pool, DiscoveredPool, DiscoveryConfig, DiscoveryRuntimeOpts, ResolvedFactories,
 };
+use crate::pool::identity::PoolKey;
 use crate::pool::state::PoolInfo;
 use crate::progress::{JobProgress, ProgressEvent};
 use crate::resolver::{resolve_time_window, RangeResolver};
@@ -1158,6 +1159,41 @@ fn mark_receipt_scan_window(
     Ok(())
 }
 
+/// Attach protocol-correct Stage 4 validation evidence to every pool that was
+/// just persisted. A failed probe records `rejected`; it never deletes the
+/// Master row and never promotes an external candidate to verified.
+async fn validate_discovered_universe(
+    rpc: &RpcClient,
+    cache: &SqliteStore,
+    pools: &[DiscoveredPool],
+    block: u64,
+    block_hash: Option<&str>,
+    progress: &dyn JobProgress,
+) -> anyhow::Result<()> {
+    if pools.is_empty() {
+        return Ok(());
+    }
+    let chain_id = cache.chain_id();
+    let mut verified = 0usize;
+    for pool in pools {
+        let legacy: PoolInfo = pool.clone().into();
+        let key = PoolKey::from_pool_info(chain_id, &legacy);
+        let Some(observation_id) = cache.latest_observation_id(&key)? else {
+            continue;
+        };
+        let outcome = validate_pool(rpc, pool, block, block_hash.map(ToString::to_string)).await;
+        let verified_this = outcome.state == crate::cache::ValidationState::Verified;
+        let evidence = outcome.into_evidence(key, observation_id);
+        cache.record_validation_evidence(&evidence)?;
+        verified += usize::from(verified_this);
+    }
+    progress.log(&format!(
+        "Stage 4 validation: verified {verified} of {} pool(s) at block {block}",
+        pools.len()
+    ));
+    Ok(())
+}
+
 pub async fn job_discover(
     config: &Config,
     opts: &DiscoverOpts,
@@ -1706,23 +1742,22 @@ pub async fn job_discover(
         }
     }
 
-    // health check.
+    // Stage 4: health probes inform validation evidence but never remove a
+    // pool from Master Inventory. Zero-liquidity, paused, and stale pools stay
+    // persisted with suspended readiness so they can be revived by later scans.
     if health_check && !pools.is_empty() {
         let before = pools.len();
         let (checked, removed) = crate::pool::discovery::health_check_pools(
             &rpc,
-            pools,
+            pools.clone(),
             rpc_concurrency,
             chain_config.balancer_vault,
         )
         .await;
-        if removed > 0 {
-            progress.log(&format!(
-                "Health check: removed {removed} drained/paused pools ({} remaining)",
-                before - removed
-            ));
-        }
-        pools = checked;
+        progress.log(&format!(
+            "Health check: {removed} of {before} pool(s) report drained/paused; all retained in Master Inventory ({} probed)",
+            checked.len()
+        ));
     }
 
     // Persist the authoritative universe, then append external evidence with
@@ -1757,6 +1792,30 @@ pub async fn job_discover(
     }
     if persisted > 0 {
         progress.log(&format!("Cached {persisted} pool(s) to {cache_path}"));
+    }
+
+    // Stage 4: attach protocol-correct on-chain evidence. This records
+    // `rejected`/`unsupported` for pools that fail validation while preserving
+    // every Master row; readiness remains scoped and unclaimed until a quote
+    // probe is recorded and refreshed.
+    if !is_remote_only {
+        if let Err(error) = validate_discovered_universe(
+            &rpc,
+            &cache,
+            &pools,
+            to,
+            head_hash_text.as_deref(),
+            progress,
+        )
+        .await
+        {
+            tracing::warn!("Stage 4 validation incomplete: {error:#}");
+            progress.log(&format!("Stage 4 validation incomplete: {error:#}"));
+        }
+    } else {
+        progress.log(
+            "Stage 4 validation skipped for remote-only source (external rows remain market-only)",
+        );
     }
 
     progress.log(&format!(

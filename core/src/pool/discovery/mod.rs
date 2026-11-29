@@ -962,6 +962,9 @@ mod trader_joe;
 mod v2;
 mod v3;
 mod v4;
+pub mod validation;
+
+pub use validation::{quote_probe_from_state, validate_pool, ValidationOutcome};
 
 pub use factories::{DiscoveryRuntimeOpts, ResolvedFactories};
 pub use protocol_names::{is_epoch_venue_factory, protocol_name_for_factory, resolve_dex_name};

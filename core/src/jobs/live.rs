@@ -18,8 +18,8 @@ use crate::explorer::store::ExplorerStore;
 use crate::fetch::Fetcher;
 use crate::paper::sim::{merge_seeds, SimSeeds};
 use crate::paper::{
-    reconcile_sim_vs_exec, AmountSweep, BacktestMetrics, FillSkipReason, LedgerPolicy, LedgerResult,
-    PaperFill, PaperMode, SimMode, SimPolicy, HARD_MAX_FILLS_PER_BLOCK,
+    reconcile_sim_vs_exec, AmountSweep, BacktestMetrics, FillSkipReason, LedgerPolicy,
+    LedgerResult, PaperFill, PaperMode, SimMode, SimPolicy, HARD_MAX_FILLS_PER_BLOCK,
 };
 use crate::pipeline::aggregate::StrategyMetrics;
 use crate::pipeline::{aggregate_fills, BacktestRunner, BlockMode, BlockReplayStats};
@@ -28,9 +28,7 @@ use crate::progress::{JobProgress, ProgressEvent};
 use crate::replay::BlockReplayer;
 use crate::resolver::ResolvedRange;
 use crate::rpc::{BlockRef, RpcClient};
-use crate::types::{
-    tags, FlashLoanProvider, GasConfig, MevOpportunity, RangeMode, ResultsFile,
-};
+use crate::types::{tags, FlashLoanProvider, GasConfig, MevOpportunity, RangeMode, ResultsFile};
 use crate::utils::{epoch_millis, epoch_secs};
 
 use super::rpc::init_rpc;
@@ -561,7 +559,8 @@ impl<'a> LiveContext<'a> {
             };
             match block_price {
                 Some(price) => {
-                    gas_quote.manipulation_risk = native_quote_is_stale(gas_quote.native_usd, price);
+                    gas_quote.manipulation_risk =
+                        native_quote_is_stale(gas_quote.native_usd, price);
                     gas_quote.native_usd = Some(price);
                 }
                 None => {
@@ -1493,9 +1492,7 @@ pub async fn job_live(
     if flash_fee_bps.is_none()
         && !matches!(
             validation.flash_loan_provider,
-            FlashLoanProvider::Uniswap
-                | FlashLoanProvider::Lfj
-                | FlashLoanProvider::V2FlashSwap
+            FlashLoanProvider::Uniswap | FlashLoanProvider::Lfj | FlashLoanProvider::V2FlashSwap
         )
     {
         tracing::warn!(
@@ -1509,12 +1506,7 @@ pub async fn job_live(
     // every pass would both cost RPC calls and make the wallet drift mid-session.
     let native_usd = resolve_native_price(config, &validation, opts.native_usd).await?;
     let policy = resolve_ledger_policy(config, opts, native_usd)?;
-    let sim = resolve_sim_policy(
-        config,
-        opts,
-        validation.flash_loan_provider,
-        flash_fee_bps,
-    )?;
+    let sim = resolve_sim_policy(config, opts, validation.flash_loan_provider, flash_fee_bps)?;
     let sweep = resolve_amount_sweep(config, opts)?;
     if sweep.enabled && !sim.is_state_sim() {
         tracing::warn!("optimizer sweep requires --sim state; staying on detector amounts");

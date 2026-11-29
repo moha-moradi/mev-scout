@@ -2,8 +2,9 @@ pub(crate) mod store;
 pub(crate) mod token_cache;
 pub(crate) mod token_meta;
 pub use store::{
-    ObservationContext, RunManifest, ScanCursorState, SqliteStore, WindowFinalize,
-    WindowFinalizeOutcome, TRANSFER_EVENT_TOPIC,
+    Admission, CapabilityEvidence, CapabilityState, MetricEvidence, ObservationContext, QuoteProbe,
+    RunManifest, ScanCursorState, SqliteStore, Stage4Status, ValidationEvidence, ValidationState,
+    WindowFinalize, WindowFinalizeOutcome, TRANSFER_EVENT_TOPIC,
 };
 pub use token_cache::{CachedToken, TokenCache};
 pub use token_meta::{

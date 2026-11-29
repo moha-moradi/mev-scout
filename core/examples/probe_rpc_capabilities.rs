@@ -97,21 +97,14 @@ async fn post(url: &str, body: serde_json::Value) -> ProbeResult {
         "eth_blockNumber" => "P1a",
         "eth_getBlockReceipts" => {
             // The probe label is supplied by the caller via the id field below.
-            body.get("id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("P1b")
+            body.get("id").and_then(|v| v.as_str()).unwrap_or("P1b")
         }
         "eth_call" => "P4",
         "eth_getLogs" => "P5",
         _ => "P3",
     };
     let start = Instant::now();
-    match reqwest::Client::new()
-        .post(url)
-        .json(&body)
-        .send()
-        .await
-    {
+    match reqwest::Client::new().post(url).json(&body).send().await {
         Ok(resp) => {
             let status = resp.status().as_u16();
             let bytes = resp.content_length().unwrap_or(0) as usize;

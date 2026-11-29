@@ -22,9 +22,16 @@ pub(super) fn decode_camelot_pair_created(
     let creation_block = log.block_number.unwrap_or(0);
     Some((
         pair_addr,
-        DiscoveredPool::new(pair_addr, token0, token1, fee, DexType::Camelot, creation_block)
-            .with_factory(Some(log.address()))
-            .with_is_stable(Some(is_stable)),
+        DiscoveredPool::new(
+            pair_addr,
+            token0,
+            token1,
+            fee,
+            DexType::Camelot,
+            creation_block,
+        )
+        .with_factory(Some(log.address()))
+        .with_is_stable(Some(is_stable)),
     ))
 }
 

@@ -1,0 +1,554 @@
+//! Stage 4 acceptance tests: additive v16 migration, evidence-backed status
+//! revisions, scoped readiness capabilities, quote-probe freshness, admission
+//! invalidation, and Master Inventory retention of unsupported/zero-liquidity
+//! pools.
+//!
+//! Every fixture uses a temporary SQLite file. No production cache or network
+//! endpoint is touched.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use alloy::primitives::{address, Address};
+use mev_scout_core::cache::{
+    Admission, CapabilityEvidence, CapabilityState, MetricEvidence, QuoteProbe, SqliteStore,
+    Stage4Status, ValidationEvidence, ValidationState,
+};
+use mev_scout_core::dex_type::DexType;
+use mev_scout_core::pool::discovery::DiscoveredPool;
+use mev_scout_core::pool::identity::PoolKey;
+use mev_scout_core::pool::state::PoolInfo;
+use rusqlite::{params, Connection};
+
+static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+fn temp_db(name: &str) -> PathBuf {
+    let mut path = std::env::temp_dir();
+    path.push(format!(
+        "mev-scout-stage4-{name}-{}-{}.sqlite",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(path.with_extension("sqlite-wal"));
+    let _ = std::fs::remove_file(path.with_extension("sqlite-shm"));
+    path
+}
+
+fn test_pool(address: Address, dex_type: DexType) -> DiscoveredPool {
+    let mut pool = DiscoveredPool::new(
+        address,
+        address!("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+        address!("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+        3000,
+        dex_type,
+        100,
+    );
+    pool.tick_spacing = Some(60);
+    pool
+}
+
+fn seed_pool(store: &SqliteStore, pool: &DiscoveredPool, authority: &str) -> PoolKey {
+    store
+        .record_discovered_pool(pool, "test", "unit", authority, Some(500))
+        .unwrap();
+    let info: PoolInfo = pool.clone().into();
+    PoolKey::from_pool_info(store.chain_id(), &info)
+}
+
+fn seed_observation(store: &SqliteStore, key: &PoolKey) -> i64 {
+    store
+        .latest_observation_id(key)
+        .unwrap()
+        .expect("observation")
+}
+
+fn cap(key: &PoolKey, capability: &'static str, state: CapabilityState) -> CapabilityEvidence {
+    CapabilityEvidence {
+        pool_key: key.clone(),
+        capability,
+        scope: "test",
+        state,
+        evidence_observation_id: None,
+        block_number: Some(500),
+        reason: None,
+    }
+}
+
+fn metrics(observation_id: i64, tvl: Option<f64>) -> Vec<MetricEvidence> {
+    let mut result = vec![MetricEvidence {
+        observation_id,
+        metric: "liquidity",
+        value: Some(0.0),
+        value_text: Some("0".to_string()),
+        block_number: Some(500),
+        source: "onchain",
+        provenance: Some("liquidity()".to_string()),
+    }];
+    if let Some(value) = tvl {
+        result.push(MetricEvidence {
+            observation_id,
+            metric: "tvl_usd",
+            value: Some(value),
+            value_text: Some(value.to_string()),
+            block_number: None,
+            source: "defillama",
+            provenance: Some("defillama:pools".to_string()),
+        });
+    }
+    result
+}
+
+fn verified_evidence(
+    key: &PoolKey,
+    observation_id: i64,
+    capabilities: Vec<CapabilityEvidence>,
+    metric_list: Vec<MetricEvidence>,
+) -> ValidationEvidence {
+    ValidationEvidence {
+        pool_key: key.clone(),
+        state: ValidationState::Verified,
+        reason: Some("verified by test".to_string()),
+        observation_id: Some(observation_id),
+        block_number: Some(500),
+        block_hash: Some("0xabc".to_string()),
+        capabilities,
+        metrics: metric_list,
+    }
+}
+
+fn probe(key: &PoolKey, block: u64) -> QuoteProbe {
+    QuoteProbe {
+        pool_key: key.clone(),
+        scope: "test".to_string(),
+        direction: "token0->token1".to_string(),
+        amount_in: "1000".to_string(),
+        amount_out: "990".to_string(),
+        slippage_bps: 0,
+        block_number: block,
+        block_hash: Some("0xdef".to_string()),
+        capability: "quote_math".to_string(),
+    }
+}
+
+fn status(store: &SqliteStore, key: &PoolKey) -> Stage4Status {
+    store.pool_stage4_status(key).unwrap().expect("status")
+}
+
+#[test]
+fn v16_migration_is_additive_and_idempotent() {
+    let path = temp_db("migration");
+    let pool = test_pool(
+        address!("1111111111111111111111111111111111111111"),
+        DexType::UniswapV2,
+    );
+    {
+        let store = SqliteStore::open_with_chain_id(&path, 43114).unwrap();
+        seed_pool(&store, &pool, "onchain");
+        assert_eq!(store.list_discovered_pools().unwrap().len(), 1);
+        let conn = Connection::open(&path).unwrap();
+        let version: i64 = conn
+            .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 16);
+    }
+
+    // Reopening must be idempotent and must not duplicate views/triggers.
+    {
+        let _store = SqliteStore::open_with_chain_id(&path, 43114).unwrap();
+        let store = SqliteStore::open_with_chain_id(&path, 43114).unwrap();
+        assert_eq!(store.list_discovered_pools().unwrap().len(), 1);
+        let conn = Connection::open(&path).unwrap();
+        let integrity: String = conn
+            .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(integrity, "ok");
+        let mut fk = conn.prepare("PRAGMA foreign_key_check").unwrap();
+        let mut rows = fk.query([]).unwrap();
+        let mut violations = 0;
+        while rows.next().unwrap().is_some() {
+            violations += 1;
+        }
+        assert_eq!(violations, 0);
+    }
+
+    let conn = Connection::open(&path).unwrap();
+    let columns: Vec<String> = {
+        let mut stmt = conn.prepare("PRAGMA table_info(pool_status)").unwrap();
+        stmt.query_map([], |r| r.get::<_, String>(1))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    assert!(columns.iter().any(|c| c == "status_revision"));
+    for table in [
+        "observation_metric",
+        "pool_capability",
+        "pool_quote_probe",
+        "live_admission",
+        "live_admission_reason",
+    ] {
+        let exists: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
+                params![table],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(exists, 1, "missing table {table}");
+    }
+    for view in [
+        "quoteable_pool_scope",
+        "simulation_ready_pool_scope",
+        "quoteable_pool_registry",
+        "simulation_ready_pool_registry",
+    ] {
+        let exists: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='view' AND name=?1",
+                params![view],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(exists, 1, "missing view {view}");
+    }
+}
+
+#[test]
+fn zero_liquidity_pool_stays_in_master_with_suspended_readiness() {
+    let path = temp_db("zero-liquidity");
+    let store = SqliteStore::open_with_chain_id(&path, 43114).unwrap();
+    let pool = test_pool(
+        address!("2222222222222222222222222222222222222222"),
+        DexType::UniswapV3,
+    );
+    let key = seed_pool(&store, &pool, "onchain");
+    let obs = seed_observation(&store, &key);
+
+    let revision = store
+        .record_validation_evidence(&verified_evidence(
+            &key,
+            obs,
+            vec![
+                cap(&key, "state_init", CapabilityState::Verified),
+                cap(&key, "quote_math", CapabilityState::Verified),
+                cap(&key, "swap_replay", CapabilityState::Unsupported),
+            ],
+            metrics(obs, Some(0.0)),
+        ))
+        .unwrap();
+    assert_eq!(revision, 1);
+
+    // A zero-liquidity pool can never become Quoteable even with all caps.
+    assert!(store.quoteable_pool_keys().unwrap().is_empty());
+    assert!(store.simulation_ready_pool_keys().unwrap().is_empty());
+    // But it remains in Master Inventory.
+    assert_eq!(store.list_discovered_pools().unwrap().len(), 1);
+    let status = status(&store, &key);
+    assert_eq!(status.validation_state, "verified");
+    assert!(!status.quoteable);
+}
+
+#[test]
+fn readiness_requires_caps_and_fresh_probe_and_advances_revision() {
+    let path = temp_db("readiness");
+    let store = SqliteStore::open_with_chain_id(&path, 43114).unwrap();
+    let pool = test_pool(
+        address!("3333333333333333333333333333333333333333"),
+        DexType::UniswapV2,
+    );
+    let key = seed_pool(&store, &pool, "onchain");
+    let obs = seed_observation(&store, &key);
+
+    store
+        .record_validation_evidence(&verified_evidence(
+            &key,
+            obs,
+            vec![
+                cap(&key, "state_init", CapabilityState::Verified),
+                cap(&key, "quote_math", CapabilityState::Unknown),
+                cap(&key, "swap_replay", CapabilityState::Unsupported),
+            ],
+            metrics(obs, None),
+        ))
+        .unwrap();
+    assert!(store.quoteable_pool_keys().unwrap().is_empty());
+
+    // Recording a probe alone must not admit: quote_math is still Unknown.
+    store.record_quote_probe(&probe(&key, 500)).unwrap();
+    store.refresh_quote_probe_freshness(500, 0).unwrap();
+    assert!(store.quoteable_pool_keys().unwrap().is_empty());
+
+    // Upgrading quote_math makes it Quoteable, but not Simulation-ready.
+    let revision = store
+        .record_validation_evidence(&verified_evidence(
+            &key,
+            obs,
+            vec![
+                cap(&key, "state_init", CapabilityState::Verified),
+                cap(&key, "quote_math", CapabilityState::Verified),
+                cap(&key, "swap_replay", CapabilityState::Unsupported),
+            ],
+            metrics(obs, None),
+        ))
+        .unwrap();
+    assert_eq!(revision, 2, "material capability change advances revision");
+    assert_eq!(store.quoteable_pool_keys().unwrap(), vec![key.to_string()]);
+    assert!(store.simulation_ready_pool_keys().unwrap().is_empty());
+
+    // Simulation-ready additionally requires swap_replay.
+    store
+        .record_validation_evidence(&verified_evidence(
+            &key,
+            obs,
+            vec![
+                cap(&key, "state_init", CapabilityState::Verified),
+                cap(&key, "quote_math", CapabilityState::Verified),
+                cap(&key, "swap_replay", CapabilityState::Verified),
+            ],
+            metrics(obs, None),
+        ))
+        .unwrap();
+    assert_eq!(
+        store.simulation_ready_pool_keys().unwrap(),
+        vec![key.to_string()]
+    );
+
+    // Identical evidence is a no-op for status_revision.
+    let before = status(&store, &key);
+    let same = store
+        .record_validation_evidence(&verified_evidence(
+            &key,
+            obs,
+            vec![
+                cap(&key, "state_init", CapabilityState::Verified),
+                cap(&key, "quote_math", CapabilityState::Verified),
+                cap(&key, "swap_replay", CapabilityState::Verified),
+            ],
+            metrics(obs, None),
+        ))
+        .unwrap();
+    assert_eq!(same, before.status_revision);
+}
+
+#[test]
+fn stale_and_orphaned_probes_suspend_readiness_without_deleting_rows() {
+    let path = temp_db("freshness");
+    let store = SqliteStore::open_with_chain_id(&path, 43114).unwrap();
+    let pool = test_pool(
+        address!("4444444444444444444444444444444444444444"),
+        DexType::UniswapV3,
+    );
+    let key = seed_pool(&store, &pool, "onchain");
+    let obs = seed_observation(&store, &key);
+
+    store
+        .record_validation_evidence(&verified_evidence(
+            &key,
+            obs,
+            vec![
+                cap(&key, "state_init", CapabilityState::Verified),
+                cap(&key, "quote_math", CapabilityState::Verified),
+                cap(&key, "swap_replay", CapabilityState::Unsupported),
+            ],
+            metrics(obs, None),
+        ))
+        .unwrap();
+    let probe_id = store.record_quote_probe(&probe(&key, 500)).unwrap();
+    store.refresh_quote_probe_freshness(500, 0).unwrap();
+    assert_eq!(store.quoteable_pool_keys().unwrap(), vec![key.to_string()]);
+
+    // Stale probe => readiness suspended, Master row retained.
+    store.refresh_quote_probe_freshness(600, 0).unwrap();
+    assert!(store.quoteable_pool_keys().unwrap().is_empty());
+    assert_eq!(store.list_discovered_pools().unwrap().len(), 1);
+    let stale_status = status(&store, &key);
+    assert!(!stale_status.quoteable);
+
+    // Fresh again, then orphan on a reorg.
+    store.refresh_quote_probe_freshness(500, 0).unwrap();
+    assert_eq!(store.quoteable_pool_keys().unwrap(), vec![key.to_string()]);
+    let orphaned = store.orphan_quote_probes_after_block(400).unwrap();
+    assert!(orphaned >= 1);
+    assert!(store.quoteable_pool_keys().unwrap().is_empty());
+    assert_eq!(store.list_discovered_pools().unwrap().len(), 1);
+
+    let conn = Connection::open(&path).unwrap();
+    let state: String = conn
+        .query_row(
+            "SELECT state FROM pool_quote_probe WHERE probe_id=?1",
+            params![probe_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(state, "orphaned");
+}
+
+#[test]
+fn status_revision_invalidates_current_admissions() {
+    let path = temp_db("admission");
+    let store = SqliteStore::open_with_chain_id(&path, 43114).unwrap();
+    let pool = test_pool(
+        address!("5555555555555555555555555555555555555555"),
+        DexType::UniswapV2,
+    );
+    let key = seed_pool(&store, &pool, "onchain");
+    let obs = seed_observation(&store, &key);
+
+    let r1 = store
+        .record_validation_evidence(&verified_evidence(
+            &key,
+            obs,
+            vec![
+                cap(&key, "state_init", CapabilityState::Verified),
+                cap(&key, "quote_math", CapabilityState::Verified),
+                cap(&key, "swap_replay", CapabilityState::Unsupported),
+            ],
+            metrics(obs, None),
+        ))
+        .unwrap();
+    let probe_id = store.record_quote_probe(&probe(&key, 500)).unwrap();
+    store.refresh_quote_probe_freshness(500, 0).unwrap();
+    let r2 = status(&store, &key).status_revision;
+    assert!(r2 > r1, "readiness transition advances revision");
+
+    store
+        .record_admission(&Admission {
+            pool_key: &key,
+            scope: "test",
+            state: "admitted",
+            status_revision: r2,
+            quote_probe_id: Some(probe_id),
+            reason: None,
+        })
+        .unwrap();
+    assert_eq!(store.current_admission_revisions(&key).unwrap(), vec![r2]);
+
+    // A material state change advances the revision and suspends the admission.
+    let r3 = store
+        .record_validation_evidence(&ValidationEvidence {
+            state: ValidationState::Rejected,
+            reason: Some("identity mismatch".to_string()),
+            ..verified_evidence(
+                &key,
+                obs,
+                vec![
+                    cap(&key, "state_init", CapabilityState::Unknown),
+                    cap(&key, "quote_math", CapabilityState::Unknown),
+                    cap(&key, "swap_replay", CapabilityState::Unsupported),
+                ],
+                metrics(obs, None),
+            )
+        })
+        .unwrap();
+    assert!(r3 > r2);
+    assert!(store.current_admission_revisions(&key).unwrap().is_empty());
+
+    let conn = Connection::open(&path).unwrap();
+    let (state, reason_code): (String, String) = conn
+        .query_row(
+            "SELECT a.state, r.code FROM live_admission a
+             JOIN live_admission_reason r ON r.admission_id = a.id
+             WHERE a.pool_key=?1 ORDER BY a.id DESC LIMIT 1",
+            params![key.to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(state, "suspended");
+    assert_eq!(reason_code, "status_revision_advanced");
+}
+
+#[test]
+fn unsupported_family_retains_master_row_without_quoteability() {
+    let path = temp_db("unsupported");
+    let store = SqliteStore::open_with_chain_id(&path, 43114).unwrap();
+    let pool = test_pool(
+        address!("6666666666666666666666666666666666666666"),
+        DexType::Metric,
+    );
+    let key = seed_pool(&store, &pool, "external");
+    let obs = seed_observation(&store, &key);
+
+    store
+        .record_validation_evidence(&ValidationEvidence {
+            state: ValidationState::Unsupported,
+            reason: Some("no verified on-chain state probe".to_string()),
+            ..verified_evidence(
+                &key,
+                obs,
+                vec![
+                    cap(&key, "state_init", CapabilityState::Unsupported),
+                    cap(&key, "quote_math", CapabilityState::Unsupported),
+                    cap(&key, "swap_replay", CapabilityState::Unsupported),
+                ],
+                metrics(obs, None),
+            )
+        })
+        .unwrap();
+
+    store.record_quote_probe(&probe(&key, 500)).unwrap();
+    store.refresh_quote_probe_freshness(500, 0).unwrap();
+    assert!(store.quoteable_pool_keys().unwrap().is_empty());
+    assert!(store.simulation_ready_pool_keys().unwrap().is_empty());
+    assert_eq!(store.list_discovered_pools().unwrap().len(), 1);
+    let status = status(&store, &key);
+    assert_eq!(status.validation_state, "unsupported");
+    assert!(!status.quoteable);
+}
+
+#[test]
+fn tvl_provenance_is_stored_per_observation_not_as_global_claim() {
+    let path = temp_db("tvl-provenance");
+    let store = SqliteStore::open_with_chain_id(&path, 43114).unwrap();
+    let pool = test_pool(
+        address!("7777777777777777777777777777777777777777"),
+        DexType::UniswapV2,
+    );
+    let key = seed_pool(&store, &pool, "onchain");
+    let obs = seed_observation(&store, &key);
+
+    store
+        .record_validation_evidence(&verified_evidence(
+            &key,
+            obs,
+            vec![
+                cap(&key, "state_init", CapabilityState::Verified),
+                cap(&key, "quote_math", CapabilityState::Verified),
+                cap(&key, "swap_replay", CapabilityState::Unsupported),
+            ],
+            metrics(obs, Some(1234567.0)),
+        ))
+        .unwrap();
+
+    let conn = Connection::open(&path).unwrap();
+    let (source, provenance, value): (String, String, f64) = conn
+        .query_row(
+            "SELECT source, provenance, value FROM observation_metric
+             WHERE observation_id=?1 AND metric='tvl_usd'",
+            params![obs],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(source, "defillama");
+    assert_eq!(provenance, "defillama:pools");
+    assert_eq!(value, 1234567.0);
+
+    // External market data never makes the pool verified on its own.
+    assert!(store.quoteable_pool_keys().unwrap().is_empty());
+}
+
+#[test]
+fn views_are_read_only() {
+    let path = temp_db("readonly");
+    let _store = SqliteStore::open_with_chain_id(&path, 43114).unwrap();
+    let conn = Connection::open(&path).unwrap();
+    for view in [
+        "quoteable_pool_scope",
+        "simulation_ready_pool_scope",
+        "quoteable_pool_registry",
+        "simulation_ready_pool_registry",
+    ] {
+        let result = conn.execute(&format!("INSERT INTO {view} (pool_key) VALUES ('x')"), []);
+        assert!(result.is_err(), "{view} must be read-only");
+    }
+}

@@ -224,8 +224,14 @@ mod tests {
             );
         }
         assert_eq!(axis_of_tag(OPTIMIZER_SPLIT_ROUTE), Some(TagAxis::Optimizer));
-        assert_eq!(axis_of_tag(OPTIMIZER_CANDIDATE_L_SWEEP), Some(TagAxis::Optimizer));
-        assert_eq!(axis_of_tag(OPTIMIZER_AMOUNT_OPTIMAL_L), Some(TagAxis::Optimizer));
+        assert_eq!(
+            axis_of_tag(OPTIMIZER_CANDIDATE_L_SWEEP),
+            Some(TagAxis::Optimizer)
+        );
+        assert_eq!(
+            axis_of_tag(OPTIMIZER_AMOUNT_OPTIMAL_L),
+            Some(TagAxis::Optimizer)
+        );
         assert_eq!(axis_of_tag(ORACLE_AMM), Some(TagAxis::Mechanism));
         assert_eq!(axis_of_tag(FUNDING_AAVE_V3), Some(TagAxis::Funding));
         assert_eq!(axis_of_tag(OUT_OF_CORE), Some(TagAxis::Scope));

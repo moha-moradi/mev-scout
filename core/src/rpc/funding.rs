@@ -33,18 +33,14 @@ pub async fn resolve_flash_loan_fee_bps(
         FlashLoanProvider::Auto | FlashLoanProvider::Balancer => {
             balancer_premium_bps(rpc, chain, block).await?
         }
-        FlashLoanProvider::Uniswap
-        | FlashLoanProvider::Lfj
-        | FlashLoanProvider::V2FlashSwap => return None,
+        FlashLoanProvider::Uniswap | FlashLoanProvider::Lfj | FlashLoanProvider::V2FlashSwap => {
+            return None
+        }
     };
     (bps <= 10_000).then_some(bps)
 }
 
-async fn aave_premium_bps(
-    rpc: &RpcClient,
-    chain: &ChainConfig,
-    block: BlockRef,
-) -> Option<u128> {
+async fn aave_premium_bps(rpc: &RpcClient, chain: &ChainConfig, block: BlockRef) -> Option<u128> {
     let pool = chain.aave_v3_pool?;
     let selector: &Bytes = &selectors::AAVE_FLASHLOAN_PREMIUM_TOTAL;
     let out = rpc.call_ref(pool, selector.clone(), block).await.ok()?;
