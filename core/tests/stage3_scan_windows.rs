@@ -72,6 +72,7 @@ fn finalize(
                 attempt_no: attempt,
                 head_hash: Some("0xabc"),
                 coverage,
+                cursor_key: None,
                 successful,
                 failed,
                 error: (!failed.is_empty()).then_some("provider returned a failed range"),
@@ -282,6 +283,142 @@ fn bounded_coverage_is_complete_but_never_exhaustive_chain_coverage() {
         .exhaustive_scan_ranges(CHAIN, "getlogs", SCAN_TYPE, SUBJECT)
         .unwrap()
         .is_empty());
+}
+
+#[test]
+fn time_range_cursors_are_separate_from_block_range_cursors() {
+    const TIME_SCAN_TYPE: &str = "pool_discovery_time_range";
+    let store = SqliteStore::open_with_chain_id(temp_db("time-cursor"), CHAIN).unwrap();
+
+    let blocks = store
+        .claim_window(CHAIN, "getlogs", SCAN_TYPE, SUBJECT, 100, 200)
+        .unwrap();
+    store
+        .finalize_scan_window(
+            &blocks.window_key,
+            WindowFinalize {
+                chain_id: CHAIN,
+                source: "getlogs",
+                scan_type: SCAN_TYPE,
+                subject: SUBJECT,
+                request_kind: "block_range",
+                run_id: None,
+                attempt_no: None,
+                head_hash: None,
+                coverage: "exhaustive",
+                cursor_key: None,
+                successful: &[(100, 200)],
+                failed: &[],
+                error: None,
+            },
+        )
+        .unwrap();
+
+    let times = store
+        .claim_window(CHAIN, "getlogs", TIME_SCAN_TYPE, SUBJECT, 300, 400)
+        .unwrap();
+    store
+        .finalize_scan_window(
+            &times.window_key,
+            WindowFinalize {
+                chain_id: CHAIN,
+                source: "getlogs",
+                scan_type: TIME_SCAN_TYPE,
+                subject: SUBJECT,
+                request_kind: "time_range",
+                run_id: None,
+                attempt_no: None,
+                head_hash: None,
+                coverage: "exhaustive",
+                cursor_key: None,
+                successful: &[(300, 400)],
+                failed: &[],
+                error: None,
+            },
+        )
+        .unwrap();
+
+    let block_cursor = store
+        .scan_cursor(CHAIN, "getlogs", SCAN_TYPE, SUBJECT, "block_range")
+        .unwrap()
+        .unwrap();
+    let time_cursor = store
+        .scan_cursor(CHAIN, "getlogs", TIME_SCAN_TYPE, SUBJECT, "time_range")
+        .unwrap()
+        .unwrap();
+    assert_eq!(block_cursor.cursor_block, Some(200));
+    assert_eq!(time_cursor.cursor_block, Some(400));
+    assert!(store
+        .scan_cursor(CHAIN, "getlogs", TIME_SCAN_TYPE, SUBJECT, "block_range")
+        .unwrap()
+        .is_none());
+}
+
+#[test]
+fn cursor_key_is_persisted_only_with_a_verified_advance() {
+    const CURSOR_SCAN_TYPE: &str = "pool_discovery_cursor";
+    let store = SqliteStore::open_with_chain_id(temp_db("cursor-key"), CHAIN).unwrap();
+    ensure_run(&store, "run-1");
+
+    let bounded = store
+        .claim_window(CHAIN, "getlogs", CURSOR_SCAN_TYPE, SUBJECT, 100, 200)
+        .unwrap();
+    let bounded_outcome = store
+        .finalize_scan_window(
+            &bounded.window_key,
+            WindowFinalize {
+                chain_id: CHAIN,
+                source: "getlogs",
+                scan_type: CURSOR_SCAN_TYPE,
+                subject: SUBJECT,
+                request_kind: "cursor",
+                run_id: Some("run-1"),
+                attempt_no: None,
+                head_hash: None,
+                coverage: "bounded",
+                cursor_key: Some("unverified-page"),
+                successful: &[(100, 200)],
+                failed: &[],
+                error: None,
+            },
+        )
+        .unwrap();
+    assert!(!bounded_outcome.cursor_advanced);
+    assert!(store
+        .scan_cursor(CHAIN, "getlogs", CURSOR_SCAN_TYPE, SUBJECT, "cursor")
+        .unwrap()
+        .is_none());
+
+    let verified = store
+        .claim_window(CHAIN, "getlogs", CURSOR_SCAN_TYPE, SUBJECT, 201, 300)
+        .unwrap();
+    let verified_outcome = store
+        .finalize_scan_window(
+            &verified.window_key,
+            WindowFinalize {
+                chain_id: CHAIN,
+                source: "getlogs",
+                scan_type: CURSOR_SCAN_TYPE,
+                subject: SUBJECT,
+                request_kind: "cursor",
+                run_id: Some("run-1"),
+                attempt_no: None,
+                head_hash: None,
+                coverage: "exhaustive",
+                cursor_key: Some("page-2"),
+                successful: &[(201, 300)],
+                failed: &[],
+                error: None,
+            },
+        )
+        .unwrap();
+    assert!(verified_outcome.cursor_advanced);
+    let state = store
+        .scan_cursor(CHAIN, "getlogs", CURSOR_SCAN_TYPE, SUBJECT, "cursor")
+        .unwrap()
+        .unwrap();
+    assert_eq!(state.cursor_block, Some(300));
+    assert_eq!(state.cursor_key.as_deref(), Some("page-2"));
 }
 
 #[test]

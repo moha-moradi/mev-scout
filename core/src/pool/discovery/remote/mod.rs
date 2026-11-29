@@ -20,8 +20,12 @@
 //! `poolMeta`, but that is not a pool contract address. Use GeckoTerminal /
 //! DexScreener for remote pool discovery instead.
 
+pub(crate) mod configured;
+pub(crate) mod defillama;
 pub(crate) mod dexscreener;
 pub(crate) mod geckoterminal;
+
+use std::collections::HashMap;
 
 use alloy::primitives::Address;
 use serde_json::Value;
@@ -540,13 +544,13 @@ pub async fn discover_via_dexscreener(
         .values
 }
 
-async fn discover_via_dexscreener_result(
+async fn discover_via_dexscreener_with_client(
+    client: dexscreener::DexScreenerClient,
     chain: &str,
     max_pools: Option<usize>,
     min_tvl: Option<f64>,
 ) -> SourceResult<DiscoveredPool> {
     let mut result = SourceResult::new("dexscreener", RequestKind::Snapshot);
-    let client = dexscreener::DexScreenerClient::new();
     match client.fetch_pools(chain, max_pools, min_tvl).await {
         Ok(pools) => {
             result.coverage = Coverage::Bounded;
@@ -564,12 +568,144 @@ async fn discover_via_dexscreener_result(
     result
 }
 
+async fn discover_via_dexscreener_result(
+    chain: &str,
+    max_pools: Option<usize>,
+    min_tvl: Option<f64>,
+) -> SourceResult<DiscoveredPool> {
+    discover_via_dexscreener_with_client(
+        dexscreener::DexScreenerClient::new(),
+        chain,
+        max_pools,
+        min_tvl,
+    )
+    .await
+}
+
+/// Fill market fields on already-identified pools from DexScreener token-pair
+/// lookups. This never adds a pool and never changes identity fields.
+pub async fn enrich_pools_via_dexscreener(
+    client: &dexscreener::DexScreenerClient,
+    chain: &str,
+    pools: &mut [DiscoveredPool],
+    token_budget: usize,
+) -> SourceResult<()> {
+    let mut result = SourceResult::new("dexscreener_enrich", RequestKind::Snapshot);
+    if token_budget == 0 || pools.is_empty() {
+        return result.with_coverage(Coverage::Unknown);
+    }
+    let mut tokens: Vec<Address> = Vec::new();
+    for pool in pools.iter() {
+        for token in [pool.token0, pool.token1] {
+            if !token.is_zero() && !tokens.contains(&token) {
+                tokens.push(token);
+                if tokens.len() >= token_budget {
+                    break;
+                }
+            }
+        }
+        if tokens.len() >= token_budget {
+            break;
+        }
+    }
+
+    let mut by_pair: HashMap<Address, RemotePool> = HashMap::new();
+    let mut requests = 0u64;
+    for token in tokens {
+        requests += 1;
+        match client.fetch_pairs_for_token(chain, token, None).await {
+            Ok(rows) => {
+                for row in rows {
+                    by_pair.entry(row.address).or_insert(row);
+                }
+            }
+            Err(error) => {
+                let message = format!("DexScreener token-pair lookup failed: {error:#}");
+                tracing::warn!("{message}");
+                result.add_error(SourceError::new(
+                    FailureKind::from_message(&message),
+                    message,
+                ));
+            }
+        }
+    }
+
+    let mut updated = 0usize;
+    for pool in pools.iter_mut() {
+        let Some(remote) = by_pair.get(&pool.address) else {
+            continue;
+        };
+        // Symbols are positional only when the canonical token order matches.
+        let positional = (pool.token0.is_zero() || pool.token0 == remote.token0)
+            && (pool.token1.is_zero() || pool.token1 == remote.token1)
+            && pool.token0 <= pool.token1;
+        let mut touched = false;
+        if pool.tvl_usd.is_none() && remote.tvl_usd.is_some() {
+            pool.tvl_usd = remote.tvl_usd;
+            touched = true;
+        }
+        if pool.volume_usd_24h.is_none() && remote.volume_usd_24h.is_some() {
+            pool.volume_usd_24h = remote.volume_usd_24h;
+            touched = true;
+        }
+        if positional {
+            if pool.token0_symbol.is_none() {
+                pool.token0_symbol = remote.token0_symbol.clone();
+                touched |= remote.token0_symbol.is_some();
+            }
+            if pool.token1_symbol.is_none() {
+                pool.token1_symbol = remote.token1_symbol.clone();
+                touched |= remote.token1_symbol.is_some();
+            }
+        }
+        if touched {
+            updated += 1;
+        }
+    }
+    result.cost.requests = Some(requests);
+    result.cost.response_bytes = Some(updated as u64);
+    result.with_coverage(Coverage::ProviderLimited)
+}
+
+/// DefiLlama yields enrichment. Market rows are never converted to pools.
+pub async fn enrich_pools_via_defillama(
+    client: &defillama::DefiLlamaClient,
+    chain: &str,
+    pools: &mut [DiscoveredPool],
+) -> SourceResult<()> {
+    let mut result = SourceResult::new("defillama_market", RequestKind::Snapshot);
+    if pools.is_empty() {
+        return result.with_coverage(Coverage::Unknown);
+    }
+    result.cost.requests = Some(1);
+    match client.fetch_yield_pools().await {
+        Ok(rows) => {
+            let markets = defillama::parse_yields_response(&serde_json::json!({ "data": rows }));
+            let updated = defillama::enrich_pools_from_yields(chain, pools, &markets);
+            result.cost.response_bytes = Some(updated as u64);
+        }
+        Err(error) => {
+            let message = format!("DefiLlama market enrichment failed: {error:#}");
+            tracing::warn!("{message}");
+            result.add_error(SourceError::new(
+                FailureKind::from_message(&message),
+                message,
+            ));
+        }
+    }
+    result.with_coverage(Coverage::ProviderLimited)
+}
+
 /// Explicit registry of bootstrap/enrichment adapters. `none()` is used by
 /// continuous on-chain discovery so no path can wait on an external indexer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RemoteAdapterRegistry {
     pub geckoterminal: bool,
     pub dexscreener: bool,
+    /// Market-only DexScreener enrichment; never adds a new pool.
+    pub dexscreener_enrich: bool,
+    /// Market-only DefiLlama enrichment; never adds a new pool.
+    pub defillama_market: bool,
 }
 
 impl Default for RemoteAdapterRegistry {
@@ -577,6 +713,8 @@ impl Default for RemoteAdapterRegistry {
         Self {
             geckoterminal: true,
             dexscreener: true,
+            dexscreener_enrich: false,
+            defillama_market: false,
         }
     }
 }
@@ -587,13 +725,20 @@ impl RemoteAdapterRegistry {
         Self {
             geckoterminal: false,
             dexscreener: false,
+            dexscreener_enrich: false,
+            defillama_market: false,
         }
     }
 
-    /// Whether any external adapter is enabled. Continuous on-chain mode uses
-    /// `none()`, so this is `false` and no indexer is contacted.
+    /// Whether any pool-source adapter is enabled. Continuous on-chain mode
+    /// uses `none()`, so this is `false` and no indexer is contacted.
     pub fn any_enabled(&self) -> bool {
         self.geckoterminal || self.dexscreener
+    }
+
+    /// Whether optional market-only enrichment is enabled.
+    pub fn any_enrichment_enabled(&self) -> bool {
+        self.dexscreener_enrich || self.defillama_market
     }
 
     /// Invoke every enabled adapter and merge by address. One adapter's error
@@ -617,6 +762,43 @@ impl RemoteAdapterRegistry {
             Coverage::Unknown
         } else {
             Coverage::Bounded
+        };
+        combined
+    }
+
+    /// Enrich existing pools only. Enabled adapters are explicit; continuous
+    /// on-chain discovery uses `none()` and cannot reach this path.
+    pub async fn enrich_market_data(
+        &self,
+        chain: &str,
+        pools: &mut [DiscoveredPool],
+    ) -> SourceResult<()> {
+        let mut combined = SourceResult::new("enrichment", RequestKind::Snapshot);
+        let mut enabled = false;
+        if self.dexscreener_enrich {
+            enabled = true;
+            combined.extend(
+                enrich_pools_via_dexscreener(
+                    &dexscreener::DexScreenerClient::new(),
+                    chain,
+                    pools,
+                    8,
+                )
+                .await,
+            );
+        }
+        if self.defillama_market {
+            enabled = true;
+            combined.extend(
+                enrich_pools_via_defillama(&defillama::DefiLlamaClient::new(), chain, pools).await,
+            );
+        }
+        combined.coverage = if combined.errors.is_empty() && enabled {
+            Coverage::ProviderLimited
+        } else if combined.errors.is_empty() {
+            Coverage::Unknown
+        } else {
+            Coverage::ProviderLimited
         };
         combined
     }
@@ -902,6 +1084,55 @@ mod tests {
         assert!(
             result.errors.iter().any(|e| e.message.contains("bad-dex")),
             "the failed DEX must be reported as an error"
+        );
+    }
+
+    #[tokio::test]
+    async fn dexscreener_token_pairs_fill_market_fields_without_adding_pools() {
+        use alloy::primitives::address;
+        use wiremock::matchers::{method, path_regex};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let pool_addr = "0x1111111111111111111111111111111111111111";
+        let token0 = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let token1 = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        Mock::given(method("GET"))
+            .and(path_regex("/token-pairs/v1/avalanche/.*"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!([{
+                    "chainId": "avalanche",
+                    "dexId": "uniswap",
+                    "pairAddress": pool_addr,
+                    "baseToken": {"address": token0, "symbol": "AAA"},
+                    "quoteToken": {"address": token1, "symbol": "BBB"},
+                    "liquidity": {"usd": 12_345.0},
+                    "volume": {"h24": 678.0}
+                }])),
+            )
+            .mount(&server)
+            .await;
+
+        let client = dexscreener::DexScreenerClient::with_base(server.uri());
+        let mut pools = vec![DiscoveredPool::new(
+            parse_addr(pool_addr).unwrap(),
+            parse_addr(token0).unwrap(),
+            parse_addr(token1).unwrap(),
+            0,
+            DexType::UniswapV2,
+            0,
+        )];
+        let result = enrich_pools_via_dexscreener(&client, "avalanche", &mut pools, 2).await;
+        assert!(result.errors.is_empty());
+        assert_eq!(result.coverage, Coverage::ProviderLimited);
+        assert_eq!(pools.len(), 1, "enrichment must never add a pool");
+        assert_eq!(pools[0].tvl_usd, Some(12_345.0));
+        assert_eq!(pools[0].volume_usd_24h, Some(678.0));
+        assert_eq!(pools[0].token0_symbol.as_deref(), Some("AAA"));
+        assert_eq!(pools[0].token1_symbol.as_deref(), Some("BBB"));
+        assert_eq!(
+            pools[0].address,
+            address!("1111111111111111111111111111111111111111")
         );
     }
 

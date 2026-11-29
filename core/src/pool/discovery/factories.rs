@@ -11,7 +11,7 @@ use crate::types::ChainName;
 /// Factory / vault addresses resolved from chain config overlaid with the
 /// bundled per-chain defaults. Owns the vectors so [`Self::discovery_config`]
 /// can hand out borrowed slices without re-parsing hex strings at each call site.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ResolvedFactories {
     pub vault: Option<Address>,
     pub registry: Option<Address>,

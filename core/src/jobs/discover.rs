@@ -1,15 +1,19 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
+use tokio::time::{sleep, Duration};
 
 use alloy::primitives::Address;
 use anyhow::Context;
 
 use crate::cache::{ObservationContext, SqliteStore, TokenCache};
 use crate::config::validation;
-use crate::config::{ChainConfig, Config};
+use crate::config::{ChainConfig, Config, RemoteSourceConfig};
 use crate::pool::discovery::capability::{BackendCapabilities, ReceiptBackend};
+use crate::pool::discovery::factory_enumeration::{
+    enumerate_factories, enumeration_calls, EnumerationBudget,
+};
 use crate::pool::discovery::remote as remote_src;
 use crate::pool::discovery::source::DiscoveryAdapter;
 use crate::pool::discovery::{
@@ -17,21 +21,41 @@ use crate::pool::discovery::{
 };
 use crate::pool::state::PoolInfo;
 use crate::progress::{JobProgress, ProgressEvent};
-use crate::resolver::RangeResolver;
+use crate::resolver::{resolve_time_window, RangeResolver};
 use crate::rpc::{recommended_get_logs_batch, RpcClient};
 use crate::types::ChainName;
 
 use super::rpc::init_rpc;
 
 const DISCOVERY_SCAN_TYPE: &str = "pool_discovery";
+const TIME_RANGE_SCAN_TYPE: &str = "pool_discovery_time_range";
+const CURSOR_SCAN_TYPE: &str = "pool_discovery_cursor";
+const FACTORY_ENUM_SCAN_TYPE: &str = "factory_enumeration";
 const DISCOVERY_SUBJECT: &str = "*";
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 struct Stage3WindowContext<'a> {
     source: &'a str,
     run_id: Option<&'a str>,
     attempt_no: Option<i64>,
     head_hash: Option<&'a str>,
+    scan_type: &'a str,
+    request_kind: &'a str,
+    cursor_key: Option<&'a str>,
+}
+
+impl Default for Stage3WindowContext<'_> {
+    fn default() -> Self {
+        Self {
+            source: "getlogs",
+            run_id: None,
+            attempt_no: None,
+            head_hash: None,
+            scan_type: DISCOVERY_SCAN_TYPE,
+            request_kind: "block_range",
+            cursor_key: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -58,6 +82,28 @@ pub struct DiscoverOpts {
     /// Allow the batched `eth_getTransactionReceipt` fallback when
     /// `eth_getBlockReceipts` is unavailable.
     pub receipt_tx_fallback: bool,
+    /// Run head-polling continuous discovery instead of a one-shot window.
+    /// Only valid with a pure local source (`onchain` or `receipts`).
+    pub continuous: bool,
+    /// Head polling interval; zero keeps the previous 2000 ms default.
+    pub continuous_poll_ms: u64,
+    /// Maximum blocks consumed per polling tick.
+    pub continuous_max_blocks_per_tick: u64,
+    /// Include bounded on-chain factory enumeration as bootstrap evidence.
+    pub enumerate_factories: bool,
+    /// Hard cap per `allPairsLength()` factory during enumeration.
+    pub factory_enumeration_max_pairs: usize,
+    /// Runtime-only marker: the resolved window came from Unix timestamps.
+    /// Keeps `time_range` cursors separate from `block_range` cursors.
+    pub is_time_range: bool,
+    /// Runtime-only marker: this is an opaque cursor/page resume run.
+    pub is_cursor: bool,
+    /// Opaque provider page token persisted on the `cursor` scan cursor.
+    pub cursor_key: Option<String>,
+    /// Market-only DexScreener enrichment for already-discovered pools.
+    pub dexscreener_enrich: bool,
+    /// Market-only DefiLlama enrichment for already-discovered pools.
+    pub defillama_market: bool,
 }
 
 impl Default for DiscoverOpts {
@@ -80,6 +126,16 @@ impl Default for DiscoverOpts {
             receipt_cache_blocks: false,
             receipt_recent_blocks: None,
             receipt_tx_fallback: true,
+            continuous: false,
+            continuous_poll_ms: 2000,
+            continuous_max_blocks_per_tick: 64,
+            enumerate_factories: false,
+            factory_enumeration_max_pairs: 10_000,
+            is_time_range: false,
+            is_cursor: false,
+            cursor_key: None,
+            dexscreener_enrich: false,
+            defillama_market: false,
         }
     }
 }
@@ -110,6 +166,16 @@ impl DiscoverOpts {
             receipt_cache_blocks: d.receipt_cache_blocks,
             receipt_recent_blocks: d.receipt_recent_blocks,
             receipt_tx_fallback: true,
+            continuous: d.continuous,
+            continuous_poll_ms: d.continuous_poll_ms,
+            continuous_max_blocks_per_tick: d.continuous_max_blocks_per_tick,
+            enumerate_factories: d.enumerate_factories,
+            factory_enumeration_max_pairs: d.factory_enumeration_max_pairs,
+            is_time_range: false,
+            is_cursor: false,
+            cursor_key: None,
+            dexscreener_enrich: d.dexscreener_enrich,
+            defillama_market: d.defillama_market,
         }
     }
 }
@@ -139,9 +205,21 @@ async fn fetch_remote(
     max_pools: Option<usize>,
     min_tvl: Option<f64>,
     adapters: &remote_src::RemoteAdapterRegistry,
+    specs: &[RemoteSourceConfig],
 ) -> crate::pool::discovery::source::SourceResult<DiscoveredPool> {
     let slug = chain_name.to_string();
-    let result = adapters.fetch(&slug, max_pools, min_tvl).await;
+    let mut result = adapters.fetch(&slug, max_pools, min_tvl).await;
+    if !specs.is_empty() {
+        let client = crate::utils::http_client(std::time::Duration::from_secs(15));
+        result.extend(
+            remote_src::configured::discover_via_config(&client, specs, max_pools, min_tvl).await,
+        );
+        result.coverage = if result.values.is_empty() {
+            crate::pool::discovery::source::Coverage::Unknown
+        } else {
+            crate::pool::discovery::source::Coverage::Bounded
+        };
+    }
     for error in &result.errors {
         tracing::warn!(
             source = %error.kind.as_str(),
@@ -150,6 +228,35 @@ async fn fetch_remote(
         );
     }
     result
+}
+
+/// Build the shared discovery configuration. One-shot, time-range and streamed
+/// scans must use identical batching so their coverage claims are comparable.
+fn discovery_config_for<'a>(
+    config: &Config,
+    chain_name: ChainName,
+    factories: &'a ResolvedFactories,
+    opts: &DiscoverOpts,
+    token_cache: Option<&'a TokenCache>,
+    cache: Option<&'a SqliteStore>,
+) -> DiscoveryConfig<'a> {
+    let activity_batch =
+        recommended_get_logs_batch(&config.effective_rpc(chain_name).rpc_urls, opts.batch_size);
+    let factory_batch = opts
+        .factory_batch_size
+        .unwrap_or(opts.batch_size)
+        .max(opts.batch_size);
+    factories.discovery_config(DiscoveryRuntimeOpts {
+        batch_size: activity_batch,
+        factory_batch_size: recommended_get_logs_batch(
+            &config.effective_rpc(chain_name).rpc_urls,
+            factory_batch,
+        ),
+        solidly_fee_bps: opts.solidly_fee_bps.map(|v| v as u32),
+        rpc_concurrency: opts.rpc_concurrency,
+        token_cache,
+        pool_cache: cache,
+    })
 }
 
 /// Enrich missing TVL/volume/symbols on on-chain pools from remote entries.
@@ -307,6 +414,7 @@ fn register_discovery_sources(
     cache: &SqliteStore,
     scan_source: &str,
     include_remote: bool,
+    include_factory_enumeration: bool,
 ) -> anyhow::Result<()> {
     let onchain_kind = if scan_source == "receipts" {
         "onchain"
@@ -326,6 +434,13 @@ fn register_discovery_sources(
             Some("third-party metadata enrichment"),
         )?;
     }
+    if include_factory_enumeration {
+        cache.register_source(
+            "factory_enumeration",
+            "onchain",
+            Some("bounded direct factory enumeration"),
+        )?;
+    }
     Ok(())
 }
 
@@ -335,6 +450,335 @@ fn new_run_id(chain_id: u64, source: &str) -> String {
         .map(|d| d.as_nanos())
         .unwrap_or_default();
     format!("discover-{chain_id}-{source}-{nanos}")
+}
+
+/// Bounded bootstrap enumeration. Provisional zero-token rows are persisted
+/// separately from event-derived pools so a health check cannot discard them
+/// and they cannot overwrite richer cached inventory.
+async fn run_factory_enumeration(
+    rpc: &RpcClient,
+    cache: &SqliteStore,
+    factories: &ResolvedFactories,
+    opts: &DiscoverOpts,
+    head_block: u64,
+    head_hash: Option<&str>,
+    progress: &dyn JobProgress,
+) -> anyhow::Result<usize> {
+    let chain_id = cache.chain_id();
+    let calls = enumeration_calls(factories);
+    let run_id = new_run_id(chain_id, "factory_enumeration");
+    cache.start_source_run(
+        &run_id,
+        chain_id,
+        "factory_enumeration",
+        "snapshot",
+        None,
+        None,
+        None,
+        head_hash,
+    )?;
+    let mut guard = SourceRunGuard {
+        cache,
+        run_id: &run_id,
+        source: "factory_enumeration",
+        metadata: serde_json::json!({
+            "head_block": head_block,
+            "head_hash": head_hash,
+            "configured_factories": calls.len(),
+        })
+        .to_string(),
+        status: "failed",
+    };
+
+    let result = enumerate_factories(
+        rpc,
+        &calls,
+        head_block,
+        EnumerationBudget {
+            max_pairs_per_factory: opts.factory_enumeration_max_pairs,
+        },
+    )
+    .await;
+    guard.metadata = serde_json::json!({
+        "head_block": head_block,
+        "head_hash": head_hash,
+        "configured_factories": calls.len(),
+        "coverage": result.coverage.as_str(),
+        "errors": result.errors,
+        "cost": result.cost,
+    })
+    .to_string();
+
+    let claim = cache.claim_window(
+        chain_id,
+        "factory_enumeration",
+        FACTORY_ENUM_SCAN_TYPE,
+        DISCOVERY_SUBJECT,
+        head_block,
+        head_block,
+    )?;
+    if claim.state == "complete" {
+        cache.mark_window(&claim.window_key, "running", "unknown", None, None, None)?;
+    }
+    let attempt_no = cache.begin_scan_attempt(&claim.window_key, Some(&run_id))?;
+    let error = (!result.errors.is_empty())
+        .then(|| serde_json::to_string(&result.errors).unwrap_or_default());
+    let success_window = [(head_block, head_block)];
+    let failed_window = [(head_block, head_block)];
+    // A factory-level failure cannot be mapped to a block sub-range. Record the
+    // whole snapshot as failed even when sibling factories returned rows;
+    // those rows are still persisted as provisional inventory evidence.
+    let (successful, failed): (&[(u64, u64)], &[(u64, u64)]) = if result.errors.is_empty() {
+        (&success_window, &[])
+    } else {
+        (&[], &failed_window)
+    };
+    let outcome = cache.finalize_scan_window(
+        &claim.window_key,
+        crate::cache::WindowFinalize {
+            chain_id,
+            source: "factory_enumeration",
+            scan_type: FACTORY_ENUM_SCAN_TYPE,
+            subject: DISCOVERY_SUBJECT,
+            request_kind: "snapshot",
+            run_id: Some(&run_id),
+            attempt_no: Some(attempt_no),
+            head_hash,
+            coverage: result.coverage.as_str(),
+            cursor_key: None,
+            successful,
+            failed,
+            error: error.as_deref(),
+        },
+    )?;
+    progress.log(&format!(
+        "Factory enumeration: {} provisional pool(s), coverage {}, window {}",
+        result.values.len(),
+        outcome.coverage,
+        outcome.state
+    ));
+
+    let observation = ObservationContext {
+        run_id: Some(&run_id),
+        block_hash: head_hash,
+        ..Default::default()
+    };
+    let persisted = persist_universe_with_source_context(
+        cache,
+        &result.values,
+        "factory_enumeration",
+        "factory_enumeration",
+        "onchain",
+        observation,
+    );
+    guard.status = if result.errors.is_empty() {
+        "complete"
+    } else {
+        "partial"
+    };
+    Ok(persisted)
+}
+
+/// Head-polling continuous discovery. This path deliberately has no remote
+/// adapter call site: external indexers are bootstrap/enrichment only and can
+/// never delay a local scan.
+async fn run_continuous_discovery(
+    config: &Config,
+    chain_config: &ChainConfig,
+    chain_name: ChainName,
+    rpc: &RpcClient,
+    cache: &SqliteStore,
+    opts: &DiscoverOpts,
+    progress: &dyn JobProgress,
+) -> anyhow::Result<DiscoverOutcome> {
+    let chain_id = cache.chain_id();
+    let poll_ms = if opts.continuous_poll_ms == 0 {
+        2000
+    } else {
+        opts.continuous_poll_ms
+    };
+    let max_blocks = opts.continuous_max_blocks_per_tick.max(1);
+    let mut is_receipts = opts.source == "receipts";
+    if is_receipts {
+        let head = rpc.get_block_number().await?;
+        match BackendCapabilities::detect(rpc, head)
+            .await
+            .receipt_backend()
+        {
+            ReceiptBackend::BlockReceipts => {
+                tracing::info!("receipt backend: eth_getBlockReceipts")
+            }
+            ReceiptBackend::TransactionReceiptFallback => {
+                tracing::warn!(
+                    "continuous receipts using batched eth_getTransactionReceipt fallback"
+                );
+            }
+            ReceiptBackend::GetLogs => {
+                is_receipts = false;
+                tracing::warn!("continuous receipts falling back to getLogs");
+            }
+            ReceiptBackend::Unavailable => {
+                anyhow::bail!("continuous discovery has no local log acquisition backend");
+            }
+        }
+    }
+    let mut local_opts = opts.clone();
+    local_opts.receipt_tx_fallback = is_receipts && opts.receipt_tx_fallback;
+    let scan_source = if is_receipts { "receipts" } else { "getlogs" };
+
+    register_discovery_sources(cache, scan_source, false, false)?;
+    let run_id = new_run_id(chain_id, scan_source);
+    cache.start_source_run(
+        &run_id,
+        chain_id,
+        scan_source,
+        "block_range",
+        None,
+        None,
+        None,
+        None,
+    )?;
+    let mut guard = SourceRunGuard {
+        cache,
+        run_id: &run_id,
+        source: scan_source,
+        metadata: serde_json::json!({
+            "source_mode": opts.source,
+            "head_source": "polling",
+            "poll_ms": poll_ms,
+            "max_blocks_per_tick": max_blocks,
+        })
+        .to_string(),
+        status: "failed",
+    };
+
+    let mut token_cache = TokenCache::warm(chain_id);
+    if let Ok(persisted) = TokenCache::load(cache) {
+        token_cache.merge(persisted);
+    }
+    let factories = ResolvedFactories::from_chain_config(chain_config, chain_name);
+    let disc_config = discovery_config_for(
+        config,
+        chain_name,
+        &factories,
+        &local_opts,
+        Some(&token_cache),
+        Some(cache),
+    );
+
+    let mut pools = Vec::new();
+    let mut active = HashSet::new();
+    loop {
+        if progress.cancelled() {
+            guard.status = "cancelled";
+            break;
+        }
+        let head = rpc.get_block_number().await?;
+        let cursor = cache.scan_cursor(
+            chain_id,
+            scan_source,
+            DISCOVERY_SCAN_TYPE,
+            DISCOVERY_SUBJECT,
+            "block_range",
+        )?;
+        let from = cursor
+            .and_then(|state| state.cursor_block)
+            .map(|block| block.saturating_add(1))
+            .unwrap_or(head);
+        if from > head {
+            sleep(Duration::from_millis(poll_ms)).await;
+            continue;
+        }
+        let to = head.min(from.saturating_add(max_blocks.saturating_sub(1)));
+
+        let head_hash = match rpc.get_block_hash(to).await {
+            Ok(hash) => Some(hash),
+            Err(error) => {
+                tracing::warn!(
+                    block = to,
+                    "continuous head hash unavailable; continuing without reorg provenance: {error:#}"
+                );
+                None
+            }
+        };
+        let head_hash_text = head_hash.map(|hash| format!("{hash:?}"));
+        if let Some(hash_text) = head_hash_text.as_deref() {
+            let current_hash: alloy::primitives::B256 = hash_text
+                .parse()
+                .context("continuous head hash is not hex-encoded")?;
+            crate::pool::discovery::reorg::detect_and_invalidate(
+                rpc,
+                cache,
+                chain_id,
+                scan_source,
+                DISCOVERY_SCAN_TYPE,
+                DISCOVERY_SUBJECT,
+                "block_range",
+                to,
+                current_hash,
+            )
+            .await
+            .context("failed to check for a reorg during continuous discovery")?;
+        }
+
+        let outcome = scan_discovery_window(
+            rpc,
+            cache,
+            scan_source,
+            from,
+            to,
+            &disc_config,
+            progress,
+            &local_opts,
+            is_receipts,
+            &run_id,
+            head_hash_text.as_deref(),
+            DISCOVERY_SCAN_TYPE,
+            "block_range",
+            false,
+        )
+        .await?;
+        let observation = ObservationContext {
+            run_id: Some(&run_id),
+            block_hash: head_hash_text.as_deref(),
+            ..Default::default()
+        };
+        let _ = persist_universe_with_source_context(
+            cache,
+            &outcome.pools,
+            "discovery",
+            if is_receipts {
+                "receipt_scan"
+            } else {
+                "factory_scan"
+            },
+            "onchain",
+            observation,
+        );
+        pools.extend(outcome.pools);
+        active.extend(outcome.active_blocks);
+        progress.log(&format!(
+            "Continuous discovery: window {from}-{to} complete (cursor_advanced={})",
+            outcome.cursor_advanced
+        ));
+        sleep(Duration::from_millis(poll_ms)).await;
+    }
+
+    guard.metadata = serde_json::json!({
+        "source_mode": opts.source,
+        "head_source": "polling",
+        "poll_ms": poll_ms,
+        "max_blocks_per_tick": max_blocks,
+        "pools_found": pools.len(),
+    })
+    .to_string();
+    Ok(DiscoverOutcome {
+        pools_found: pools.len(),
+        active_blocks: active.len(),
+        remote_count: 0,
+        pools,
+        rpc_metrics: Some(rpc.metrics_snapshot()),
+    })
 }
 
 async fn scan_onchain(
@@ -430,6 +874,183 @@ async fn scan_receipts(
     Ok(result)
 }
 
+#[derive(Debug, Default)]
+struct WindowScanOutcome {
+    pools: Vec<DiscoveredPool>,
+    active_blocks: HashSet<u64>,
+    #[allow(dead_code)]
+    cursor_advanced: bool,
+}
+
+/// Claim, attempt, scan and finalize one window. All runtime request kinds
+/// (`block_range`, `time_range`, `cursor`) share this path so no caller can skip
+/// coverage checks or advance another source's cursor.
+#[allow(clippy::too_many_arguments)]
+async fn scan_discovery_window(
+    rpc: &RpcClient,
+    cache: &SqliteStore,
+    scan_source: &str,
+    from: u64,
+    to: u64,
+    disc_config: &DiscoveryConfig<'_>,
+    progress: &dyn JobProgress,
+    opts: &DiscoverOpts,
+    is_receipts: bool,
+    run_id: &str,
+    head_hash: Option<&str>,
+    scan_type: &str,
+    request_kind: &str,
+    incremental: bool,
+) -> anyhow::Result<WindowScanOutcome> {
+    let claim = cache.claim_window(
+        cache.chain_id(),
+        scan_source,
+        scan_type,
+        DISCOVERY_SUBJECT,
+        from,
+        to,
+    )?;
+    if claim.state == "complete" {
+        if incremental {
+            return Ok(WindowScanOutcome {
+                cursor_advanced: true,
+                ..Default::default()
+            });
+        }
+        cache.mark_window(&claim.window_key, "running", "unknown", None, None, None)?;
+    }
+    let attempt_no = cache.begin_scan_attempt(&claim.window_key, Some(run_id))?;
+    let context = Stage3WindowContext {
+        source: scan_source,
+        run_id: Some(run_id),
+        attempt_no: Some(attempt_no),
+        head_hash,
+        scan_type,
+        request_kind,
+        cursor_key: if request_kind == "cursor" {
+            opts.cursor_key.as_deref()
+        } else {
+            None
+        },
+    };
+
+    if is_receipts {
+        let result = match scan_receipts(rpc, cache, from, to, disc_config, progress, opts).await {
+            Ok(result) => result,
+            Err(error) => {
+                let failed = [(from, to)];
+                if let Err(mark_error) = finalize_receipt_scan_window(
+                    cache,
+                    cache.chain_id(),
+                    &claim.window_key,
+                    from,
+                    to,
+                    &failed,
+                    &context,
+                ) {
+                    tracing::error!("failed to record failed scan window: {mark_error:#}");
+                }
+                return Err(error);
+            }
+        };
+        progress.log(&format!(
+            "On-chain (receipts): found {} pools in {} active blocks ({} failed windows)",
+            result.pools.len(),
+            result.active_blocks.len(),
+            result.failed_windows.len()
+        ));
+        let outcome = finalize_receipt_scan_window(
+            cache,
+            cache.chain_id(),
+            &claim.window_key,
+            from,
+            to,
+            &result.failed_windows,
+            &context,
+        )?;
+        if !result.failed_windows.is_empty() || !outcome.cursor_advanced {
+            tracing::warn!(
+                "Scan window {} remains {}: failed receipt ranges {:?}; cursor_advanced={}",
+                claim.window_key,
+                outcome.state,
+                result.failed_windows,
+                outcome.cursor_advanced
+            );
+        }
+        return Ok(WindowScanOutcome {
+            pools: result.pools,
+            active_blocks: result.active_blocks,
+            cursor_advanced: outcome.cursor_advanced,
+        });
+    }
+
+    let (found, blocks) = match scan_onchain(rpc, cache, from, to, disc_config, progress).await {
+        Ok(result) => result,
+        Err(error) => {
+            let failed = [(from, to)];
+            let outcome = cache.finalize_scan_window(
+                &claim.window_key,
+                crate::cache::WindowFinalize {
+                    chain_id: cache.chain_id(),
+                    source: scan_source,
+                    scan_type,
+                    subject: DISCOVERY_SUBJECT,
+                    request_kind,
+                    run_id: Some(run_id),
+                    attempt_no: Some(attempt_no),
+                    head_hash,
+                    coverage: "unknown",
+                    cursor_key: context.cursor_key,
+                    successful: &[],
+                    failed: &failed,
+                    error: Some("scan failed; see job log"),
+                },
+            );
+            if let Err(mark_error) = outcome {
+                tracing::error!("failed to record failed scan window: {mark_error:#}");
+            }
+            return Err(error);
+        }
+    };
+    let successful = [(from, to)];
+    let outcome = cache.finalize_scan_window(
+        &claim.window_key,
+        crate::cache::WindowFinalize {
+            chain_id: cache.chain_id(),
+            source: scan_source,
+            scan_type,
+            subject: DISCOVERY_SUBJECT,
+            request_kind,
+            run_id: Some(run_id),
+            attempt_no: Some(attempt_no),
+            head_hash,
+            coverage: "exhaustive",
+            cursor_key: context.cursor_key,
+            successful: &successful,
+            failed: &[],
+            error: None,
+        },
+    )?;
+    anyhow::ensure!(
+        outcome.state == "complete",
+        "getLogs window {} was not verified complete ({})",
+        claim.window_key,
+        outcome.state
+    );
+    if !outcome.cursor_advanced {
+        tracing::warn!(
+            "Scan window {} is complete but per-source cursor did not advance; \
+             a preceding exhaustive window is missing",
+            claim.window_key
+        );
+    }
+    Ok(WindowScanOutcome {
+        pools: found,
+        active_blocks: blocks,
+        cursor_advanced: outcome.cursor_advanced,
+    })
+}
+
 /// Gaps inside one scan window that were not reported as failed. Used as the
 /// successful-segment input for [`SqliteStore::finalize_scan_window`].
 fn successful_segments(from: u64, to: u64, failed: &[(u64, u64)]) -> Vec<(u64, u64)> {
@@ -492,13 +1113,14 @@ fn finalize_receipt_scan_window(
         crate::cache::WindowFinalize {
             chain_id,
             source: input.source,
-            scan_type: DISCOVERY_SCAN_TYPE,
+            scan_type: input.scan_type,
             subject: DISCOVERY_SUBJECT,
-            request_kind: "block_range",
+            request_kind: input.request_kind,
             run_id: input.run_id,
             attempt_no: input.attempt_no,
             head_hash: input.head_hash,
             coverage,
+            cursor_key: input.cursor_key,
             successful: &successful,
             failed: failed_windows,
             error: error.as_deref(),
@@ -567,15 +1189,42 @@ pub async fn job_discover(
         opts.rpc_concurrency > 0,
         "rpc_concurrency must be at least 1"
     );
+    anyhow::ensure!(
+        !(opts.is_time_range && opts.is_cursor),
+        "a run cannot be both a time-range and a cursor/page run"
+    );
+    anyhow::ensure!(
+        !(opts.is_cursor && opts.incremental),
+        "cursor/page runs cannot use incremental coverage reuse"
+    );
     let enrich = opts.enrich;
-    let remote_adapters = remote_registry_for_mode(&source, enrich);
-    let should_fetch_remote = remote_adapters.any_enabled();
+    let mut remote_adapters = remote_registry_for_mode(&source, enrich);
+    remote_adapters.dexscreener_enrich = opts.dexscreener_enrich;
+    remote_adapters.defillama_market = opts.defillama_market;
+    let should_fetch_enrichment = remote_adapters.any_enrichment_enabled();
+    let configured_sources = config.discover.remote_sources.clone();
+    let allow_external = enrich || matches!(source.as_str(), "remote" | "hybrid");
+    let should_fetch_remote =
+        remote_adapters.any_enabled() || (allow_external && !configured_sources.is_empty());
 
     let min_tvl_opt = opts.min_tvl.filter(|v| *v > 0.0);
     let max_pools_opt = opts.max_pools;
-    let batch_size = opts.batch_size;
     let rpc_concurrency = opts.rpc_concurrency;
     let incremental = opts.incremental;
+    let scan_type = if opts.is_time_range {
+        TIME_RANGE_SCAN_TYPE
+    } else if opts.is_cursor {
+        CURSOR_SCAN_TYPE
+    } else {
+        DISCOVERY_SCAN_TYPE
+    };
+    let block_request_kind = if opts.is_time_range {
+        "time_range"
+    } else if opts.is_cursor {
+        "cursor"
+    } else {
+        "block_range"
+    };
     let health_check = opts.health_check;
     let json = opts.json;
 
@@ -592,7 +1241,7 @@ pub async fn job_discover(
     }
 
     // Block range — not needed for pure remote mode.
-    let (from, to) =
+    let (mut from, to) =
         resolve_scan_window(&rpc, config, &chain_config, chain_name, is_remote_only).await?;
 
     if is_receipts {
@@ -626,6 +1275,44 @@ pub async fn job_discover(
     let cache_path = config.effective_db_path(&chain_name);
     let cache = SqliteStore::open_with_chain_id(&cache_path, chain_id)?;
 
+    if opts.is_cursor && !is_remote_only {
+        let scan_source = if is_receipts { "receipts" } else { "getlogs" };
+        if let Some(state) = cache.scan_cursor(
+            chain_id,
+            scan_source,
+            CURSOR_SCAN_TYPE,
+            DISCOVERY_SUBJECT,
+            "cursor",
+        )? {
+            if let Some(cursor_block) = state.cursor_block {
+                from = from.max(cursor_block.saturating_add(1));
+            }
+        }
+    }
+
+    // Continuous discovery is strictly local: return before any remote run or
+    // adapter registry is created, so no indexer can be contacted.
+    if opts.continuous {
+        anyhow::ensure!(
+            matches!(source.as_str(), "onchain" | "receipts"),
+            "continuous discovery requires source onchain|receipts"
+        );
+        anyhow::ensure!(
+            !enrich && !opts.dexscreener_enrich && !opts.defillama_market,
+            "continuous discovery cannot enable remote enrichment"
+        );
+        return run_continuous_discovery(
+            config,
+            &chain_config,
+            chain_name,
+            &rpc,
+            &cache,
+            &opts,
+            progress,
+        )
+        .await;
+    }
+
     let scan_source = if is_receipts { "receipts" } else { "getlogs" };
     let head_hash = if is_remote_only {
         None
@@ -651,9 +1338,9 @@ pub async fn job_discover(
             &cache,
             chain_id,
             scan_source,
-            DISCOVERY_SCAN_TYPE,
+            scan_type,
             DISCOVERY_SUBJECT,
-            "block_range",
+            block_request_kind,
             to,
             current_hash,
         )
@@ -661,7 +1348,12 @@ pub async fn job_discover(
         .context("failed to check for a reorg before discovery")?;
     }
 
-    register_discovery_sources(&cache, scan_source, should_fetch_remote)?;
+    register_discovery_sources(
+        &cache,
+        scan_source,
+        should_fetch_remote,
+        opts.enumerate_factories && !is_remote_only,
+    )?;
     let run_id = new_run_id(
         chain_id,
         if is_remote_only {
@@ -678,7 +1370,7 @@ pub async fn job_discover(
     let request_kind = if is_remote_only {
         "snapshot"
     } else {
-        "block_range"
+        block_request_kind
     };
     cache.start_source_run(
         &run_id,
@@ -687,7 +1379,9 @@ pub async fn job_discover(
         request_kind,
         (!is_remote_only).then_some(from),
         (!is_remote_only).then_some(to),
-        None,
+        (opts.is_cursor && !is_remote_only)
+            .then(|| opts.cursor_key.as_deref())
+            .flatten(),
         head_hash_text.as_deref(),
     )?;
     let run_metadata = serde_json::json!({
@@ -758,12 +1452,8 @@ pub async fn job_discover(
     let scan_ranges: Vec<(u64, u64)> = if is_remote_only {
         Vec::new()
     } else if incremental {
-        let completed = cache.exhaustive_scan_ranges(
-            chain_id,
-            scan_source,
-            DISCOVERY_SCAN_TYPE,
-            DISCOVERY_SUBJECT,
-        )?;
+        let completed =
+            cache.exhaustive_scan_ranges(chain_id, scan_source, scan_type, DISCOVERY_SUBJECT)?;
         let ranges = uncovered_scan_ranges(from, to, &completed);
         if ranges.is_empty() {
             if should_fetch_remote {
@@ -824,181 +1514,67 @@ pub async fn job_discover(
         ));
     }
 
+    let factories = ResolvedFactories::from_chain_config(&chain_config, chain_name);
+
     // factory/event scan.
     let (all_pools, all_active_blocks) = if is_remote_only || skip_onchain_scan {
-        (Vec::new(), std::collections::HashSet::new())
+        (Vec::new(), HashSet::new())
     } else {
-        let factories = ResolvedFactories::from_chain_config(&chain_config, chain_name);
-        let activity_batch =
-            recommended_get_logs_batch(&config.effective_rpc(chain_name).rpc_urls, batch_size);
-        let factory_batch = opts
-            .factory_batch_size
-            .unwrap_or(batch_size)
-            .max(batch_size);
-        let disc_config = factories.discovery_config(DiscoveryRuntimeOpts {
-            batch_size: activity_batch,
-            factory_batch_size: recommended_get_logs_batch(
-                &config.effective_rpc(chain_name).rpc_urls,
-                factory_batch,
-            ),
-            solidly_fee_bps: opts.solidly_fee_bps.map(|v| v as u32),
-            rpc_concurrency,
-            token_cache: Some(&token_cache),
-            pool_cache: Some(&cache),
-        });
+        let disc_config = discovery_config_for(
+            &config,
+            chain_name,
+            &factories,
+            &opts,
+            Some(&token_cache),
+            Some(&cache),
+        );
         let mut pools = Vec::new();
-        let mut active = std::collections::HashSet::new();
+        let mut active = HashSet::new();
         for (range_from, range_to) in &scan_ranges {
-            let claim = cache.claim_window(
-                chain_id,
+            let outcome = scan_discovery_window(
+                &rpc,
+                &cache,
                 scan_source,
-                DISCOVERY_SCAN_TYPE,
-                DISCOVERY_SUBJECT,
                 *range_from,
                 *range_to,
-            )?;
-            if claim.state == "complete" {
-                if incremental {
-                    continue;
-                }
-                cache.mark_window(&claim.window_key, "running", "unknown", None, None, None)?;
-            }
-            let attempt_no = cache.begin_scan_attempt(&claim.window_key, Some(&run_id))?;
-            let context = Stage3WindowContext {
-                source: scan_source,
-                run_id: Some(&run_id),
-                attempt_no: Some(attempt_no),
-                head_hash: head_hash_text.as_deref(),
-            };
-
-            if is_receipts {
-                let result = match scan_receipts(
-                    &rpc,
-                    &cache,
-                    *range_from,
-                    *range_to,
-                    &disc_config,
-                    progress,
-                    &opts,
-                )
-                .await
-                {
-                    Ok(result) => result,
-                    Err(error) => {
-                        let failed = [(*range_from, *range_to)];
-                        if let Err(mark_error) = finalize_receipt_scan_window(
-                            &cache,
-                            chain_id,
-                            &claim.window_key,
-                            *range_from,
-                            *range_to,
-                            &failed,
-                            &context,
-                        ) {
-                            tracing::error!("failed to record failed scan window: {mark_error:#}");
-                        }
-                        return Err(error);
-                    }
-                };
-                progress.log(&format!(
-                    "On-chain (receipts): found {} pools in {} active blocks ({} failed windows)",
-                    result.pools.len(),
-                    result.active_blocks.len(),
-                    result.failed_windows.len()
-                ));
-                let outcome = finalize_receipt_scan_window(
-                    &cache,
-                    chain_id,
-                    &claim.window_key,
-                    *range_from,
-                    *range_to,
-                    &result.failed_windows,
-                    &context,
-                )?;
-                if !result.failed_windows.is_empty() || !outcome.cursor_advanced {
-                    tracing::warn!(
-                        "Scan window {} remains {}: failed receipt ranges {:?}; cursor_advanced={}",
-                        claim.window_key,
-                        outcome.state,
-                        result.failed_windows,
-                        outcome.cursor_advanced
-                    );
-                }
-                pools.extend(result.pools);
-                active.extend(result.active_blocks);
-            } else {
-                let (found, blocks) = match scan_onchain(
-                    &rpc,
-                    &cache,
-                    *range_from,
-                    *range_to,
-                    &disc_config,
-                    progress,
-                )
-                .await
-                {
-                    Ok(result) => result,
-                    Err(error) => {
-                        let failed = [(*range_from, *range_to)];
-                        let outcome = cache.finalize_scan_window(
-                            &claim.window_key,
-                            crate::cache::WindowFinalize {
-                                chain_id,
-                                source: scan_source,
-                                scan_type: DISCOVERY_SCAN_TYPE,
-                                subject: DISCOVERY_SUBJECT,
-                                request_kind: "block_range",
-                                run_id: Some(&run_id),
-                                attempt_no: Some(attempt_no),
-                                head_hash: head_hash_text.as_deref(),
-                                coverage: "unknown",
-                                successful: &[],
-                                failed: &failed,
-                                error: Some("scan failed; see job log"),
-                            },
-                        );
-                        if let Err(mark_error) = outcome {
-                            tracing::error!("failed to record failed scan window: {mark_error:#}");
-                        }
-                        return Err(error);
-                    }
-                };
-                let successful = [(*range_from, *range_to)];
-                let outcome = cache.finalize_scan_window(
-                    &claim.window_key,
-                    crate::cache::WindowFinalize {
-                        chain_id,
-                        source: scan_source,
-                        scan_type: DISCOVERY_SCAN_TYPE,
-                        subject: DISCOVERY_SUBJECT,
-                        request_kind: "block_range",
-                        run_id: Some(&run_id),
-                        attempt_no: Some(attempt_no),
-                        head_hash: head_hash_text.as_deref(),
-                        coverage: "exhaustive",
-                        successful: &successful,
-                        failed: &[],
-                        error: None,
-                    },
-                )?;
-                anyhow::ensure!(
-                    outcome.state == "complete",
-                    "getLogs window {} was not verified complete ({})",
-                    claim.window_key,
-                    outcome.state
-                );
-                if !outcome.cursor_advanced {
-                    tracing::warn!(
-                        "Scan window {} is complete but per-source cursor did not advance; \
-                         a preceding exhaustive window is missing",
-                        claim.window_key
-                    );
-                }
-                pools.extend(found);
-                active.extend(blocks);
-            }
+                &disc_config,
+                progress,
+                &opts,
+                is_receipts,
+                &run_id,
+                head_hash_text.as_deref(),
+                scan_type,
+                block_request_kind,
+                incremental,
+            )
+            .await?;
+            pools.extend(outcome.pools);
+            active.extend(outcome.active_blocks);
         }
         (pools, active)
+    };
+
+    let enumerated_count = if opts.enumerate_factories && !is_remote_only && !skip_onchain_scan {
+        match run_factory_enumeration(
+            &rpc,
+            &cache,
+            &factories,
+            &opts,
+            to,
+            head_hash_text.as_deref(),
+            progress,
+        )
+        .await
+        {
+            Ok(count) => count,
+            Err(error) => {
+                tracing::warn!("factory enumeration failed: {error:#}");
+                progress.log(&format!("Factory enumeration failed: {error:#}"));
+                0
+            }
+        }
+    } else {
+        0
     };
 
     // Phases 2+3: remote sourcing + dedup/merge.
@@ -1009,6 +1585,7 @@ pub async fn job_discover(
             Some(max_pools_opt),
             min_tvl_opt,
             &remote_adapters,
+            &configured_sources,
         )
         .await;
         if let Some(guard) = remote_run_guard.as_mut() {
@@ -1051,6 +1628,24 @@ pub async fn job_discover(
         pools = remote_src::merge_pools(pools, remote_pools);
     } else if enrich && !remote_pools.is_empty() {
         enrich_from_remote(&mut pools, &remote_pools);
+    }
+
+    // Market-only enrichment never changes pool identity or adds rows.
+    if should_fetch_enrichment {
+        let slug = chain_name.to_string();
+        let enrichment = remote_adapters.enrich_market_data(&slug, &mut pools).await;
+        for error in &enrichment.errors {
+            tracing::warn!(
+                source = %error.kind.as_str(),
+                "market enrichment adapter failed: {}",
+                error.message
+            );
+        }
+        progress.log(&format!(
+            "Market enrichment coverage {}: {} error(s)",
+            enrichment.coverage.as_str(),
+            enrichment.errors.len()
+        ));
     }
 
     // Explorer-like ordering for display. Inventory rows are never dropped.
@@ -1165,10 +1760,11 @@ pub async fn job_discover(
     }
 
     progress.log(&format!(
-        "Found {} pool(s) in {} active blocks (remote={})",
+        "Found {} pool(s) in {} active blocks (remote={}, factory_enumeration={})",
         pools.len(),
         all_active_blocks.len(),
         remote_count,
+        enumerated_count,
     ));
 
     Ok(DiscoverOutcome {
@@ -1178,6 +1774,59 @@ pub async fn job_discover(
         pools,
         rpc_metrics: Some(rpc.metrics_snapshot()),
     })
+}
+
+/// Run one discovery window described by Unix timestamps instead of block
+/// numbers. The resolved blocks are stamped as `time_range` so incremental
+/// `block_range` coverage cannot satisfy or be satisfied by this run.
+pub async fn job_discover_time_range(
+    config: &Config,
+    opts: &DiscoverOpts,
+    from_ts: u64,
+    to_ts: u64,
+    progress: &dyn JobProgress,
+) -> anyhow::Result<DiscoverOutcome> {
+    let (chain_name, _) =
+        validation::resolve_chain(config).context("failed to resolve chain configuration")?;
+    let setup = init_rpc(config, chain_name, true).await?;
+    let (from, to) = resolve_time_window(&setup.rpc, from_ts, to_ts)
+        .await
+        .context("failed to resolve time range to blocks")?;
+    drop(setup);
+
+    let mut time_config = config.clone();
+    time_config.days = None;
+    time_config.blocks = None;
+    time_config.block = None;
+    time_config.from_block = Some(from);
+    time_config.to_block = Some(to);
+    let mut time_opts = opts.clone();
+    time_opts.is_time_range = true;
+    job_discover(&time_config, &time_opts, progress).await
+}
+
+/// Resume one opaque cursor/page run. The numeric block range is the local
+/// anchor required by Stage 3 coverage checks; `cursor_key` is persisted as an
+/// opaque token on a separate `cursor` scan cursor.
+pub async fn job_discover_cursor_page(
+    config: &Config,
+    opts: &DiscoverOpts,
+    cursor_key: Option<&str>,
+    from_block: u64,
+    to_block: u64,
+    progress: &dyn JobProgress,
+) -> anyhow::Result<DiscoverOutcome> {
+    anyhow::ensure!(from_block <= to_block, "cursor page range is inverted");
+    let mut page_config = config.clone();
+    page_config.days = None;
+    page_config.blocks = None;
+    page_config.block = None;
+    page_config.from_block = Some(from_block);
+    page_config.to_block = Some(to_block);
+    let mut page_opts = opts.clone();
+    page_opts.is_cursor = true;
+    page_opts.cursor_key = cursor_key.map(str::to_string);
+    job_discover(&page_config, &page_opts, progress).await
 }
 
 async fn resolve_scan_window(
@@ -1580,6 +2229,230 @@ mod tests {
             vec![(51, 60)]
         );
         assert_eq!(cache.discovery_watermark().unwrap(), Some((40, 50)));
+    }
+
+    #[tokio::test]
+    async fn cursor_page_advances_only_on_a_contiguous_exhaustive_window() {
+        use crate::progress::NoopProgress;
+        use serde_json::{json, Value};
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(move |request: &wiremock::Request| {
+                let call: Value = serde_json::from_slice(&request.body).unwrap();
+                let id = call["id"].clone();
+                let result = match call["method"].as_str().unwrap_or_default() {
+                    "eth_chainId" => json!("0xa86a"),
+                    "eth_blockNumber" => json!("0x100"),
+                    "eth_getLogs" => json!([]),
+                    // Provenance is optional; an unavailable hash cannot make
+                    // coverage exhaustive by itself.
+                    _ => {
+                        return ResponseTemplate::new(200).set_body_json(json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": {"code": -32000, "message": "unsupported"},
+                        }));
+                    }
+                };
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": result,
+                }))
+            })
+            .mount(&server)
+            .await;
+
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "mev_scout_cursor_page_{}_{nonce}.sqlite",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+
+        let mut config = Config::default();
+        config.chain = ChainName::Avalanche;
+        config.rpc.rpc_url = Some(server.uri());
+        config.rpc.rpc_urls.clear();
+        config.rpc.rps_limit = 0.0;
+        config.output.db_path = path.to_string_lossy().into_owned();
+        config.from_block = Some(100);
+        config.to_block = Some(101);
+        let opts = DiscoverOpts {
+            source: "onchain".to_string(),
+            batch_size: 1,
+            factory_batch_size: Some(1),
+            rpc_concurrency: 1,
+            health_check: false,
+            resolve_remote_metadata: false,
+            ..Default::default()
+        };
+
+        job_discover_cursor_page(&config, &opts, Some("page-2"), 100, 101, &NoopProgress)
+            .await
+            .expect("first page must complete");
+        let cache = SqliteStore::open_with_chain_id(&path, 43114).unwrap();
+        let cursor = cache
+            .scan_cursor(
+                43114,
+                "getlogs",
+                CURSOR_SCAN_TYPE,
+                DISCOVERY_SUBJECT,
+                "cursor",
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(cursor.cursor_block, Some(101));
+        assert_eq!(cursor.cursor_key.as_deref(), Some("page-2"));
+
+        config.from_block = Some(201);
+        config.to_block = Some(300);
+        job_discover_cursor_page(&config, &opts, Some("page-3"), 201, 300, &NoopProgress)
+            .await
+            .expect("a non-contiguous page must still scan without advancing the cursor");
+        let cursor = cache
+            .scan_cursor(
+                43114,
+                "getlogs",
+                CURSOR_SCAN_TYPE,
+                DISCOVERY_SUBJECT,
+                "cursor",
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            cursor.cursor_block,
+            Some(101),
+            "a complete but non-adjacent page must not move the cursor"
+        );
+        assert_eq!(cursor.cursor_key.as_deref(), Some("page-2"));
+    }
+
+    #[tokio::test]
+    async fn continuous_onchain_discovery_completes_with_all_external_sources_disabled() {
+        use crate::progress::ProgressEvent;
+        use serde_json::{json, Value};
+        use std::sync::atomic::AtomicBool;
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        struct CancelAfterFirstWindow(AtomicBool);
+
+        impl JobProgress for CancelAfterFirstWindow {
+            fn emit(&self, _evt: ProgressEvent) {}
+            fn log(&self, line: &str) {
+                if line.contains("Continuous discovery: window") {
+                    self.0.store(true, Ordering::SeqCst);
+                }
+            }
+            fn cancelled(&self) -> bool {
+                self.0.load(Ordering::SeqCst)
+            }
+        }
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(move |request: &wiremock::Request| {
+                let call: Value = serde_json::from_slice(&request.body).unwrap();
+                let id = call["id"].clone();
+                let method = call["method"].as_str().unwrap_or_default();
+                let result = match method {
+                    "eth_blockNumber" => json!("0x100"),
+                    "eth_getLogs" => json!([]),
+                    "eth_chainId" => json!("0xa86a"),
+                    // Hash lookup failure is tolerated: continuity must not
+                    // depend on reorg provenance being available.
+                    _ => {
+                        return ResponseTemplate::new(200).set_body_json(json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": {"code": -32000, "message": "unsupported"},
+                        }));
+                    }
+                };
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": result,
+                }))
+            })
+            .mount(&server)
+            .await;
+
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "mev_scout_continuous_{}_{nonce}.sqlite",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+
+        let mut config = Config::default();
+        config.chain = ChainName::Avalanche;
+        config.rpc.rpc_url = Some(server.uri());
+        config.rpc.rpc_urls.clear();
+        config.rpc.rps_limit = 0.0;
+        config.output.db_path = path.to_string_lossy().into_owned();
+        config.from_block = Some(99);
+        config.to_block = Some(100);
+        // These endpoints must never be contacted by a local-only stream.
+        config.discover.remote_sources.push(RemoteSourceConfig {
+            name: "must-not-be-called".to_string(),
+            url: "http://127.0.0.1:1/should-not-be-called".to_string(),
+            pools_path: "data.pools".to_string(),
+            address_field: "address".to_string(),
+            token0_field: "token0".to_string(),
+            token1_field: "token1".to_string(),
+            query: None,
+            dex_hint: None,
+            tvl_field: None,
+            volume_24h_field: None,
+            auth_env: None,
+        });
+
+        let opts = DiscoverOpts {
+            source: "onchain".to_string(),
+            batch_size: 1,
+            factory_batch_size: Some(1),
+            rpc_concurrency: 1,
+            health_check: false,
+            resolve_remote_metadata: false,
+            continuous: true,
+            continuous_poll_ms: 1,
+            continuous_max_blocks_per_tick: 1,
+            ..Default::default()
+        };
+
+        let outcome = job_discover(
+            &config,
+            &opts,
+            &CancelAfterFirstWindow(AtomicBool::new(false)),
+        )
+        .await
+        .expect("local continuous discovery must complete without external sources");
+        assert_eq!(outcome.remote_count, 0);
+        assert_eq!(outcome.pools_found, 0);
+
+        let cache = SqliteStore::open_with_chain_id(&path, 43114).unwrap();
+        let cursor = cache
+            .scan_cursor(
+                43114,
+                "getlogs",
+                DISCOVERY_SCAN_TYPE,
+                DISCOVERY_SUBJECT,
+                "block_range",
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(cursor.cursor_block, Some(256));
     }
 
     #[test]

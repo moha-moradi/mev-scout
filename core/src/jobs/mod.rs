@@ -8,7 +8,9 @@ mod rpc;
 mod run;
 
 pub use backfill::BackfillOutcome;
-pub use discover::{job_discover, DiscoverOpts, DiscoverOutcome};
+pub use discover::{
+    job_discover, job_discover_cursor_page, job_discover_time_range, DiscoverOpts, DiscoverOutcome,
+};
 pub use index::{load_pool_registry, PoolRegistry, RegistryHealth, POOL_DERIVATION_VERSION};
 pub use live::{
     job_live, render_ledger_summary, render_ledger_summary_with_gate, LiveGateConfig,

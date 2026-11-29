@@ -207,6 +207,59 @@ pub struct DiscoverArgs {
     /// already populated.
     #[arg(long)]
     pub incremental: bool,
+
+    /// Run local head-polling discovery until cancelled. Requires a local-only
+    /// source (`onchain` or `receipts`) and disables all external adapters.
+    #[arg(long, conflicts_with_all = ["from_time", "to_time", "cursor_key"], help_heading = "Discovery")]
+    pub continuous: bool,
+
+    /// Override [discover].continuous_poll_ms (milliseconds).
+    #[arg(long, value_name = "MS", help_heading = "Discovery")]
+    pub continuous_poll_ms: Option<u64>,
+
+    /// Add bounded on-chain factory enumeration as bootstrap evidence.
+    #[arg(long, help_heading = "Discovery")]
+    pub enumerate_factories: bool,
+
+    /// Fill missing pool market fields from DexScreener token-pair lookups.
+    #[arg(long, help_heading = "Discovery")]
+    pub dexscreener_enrich: bool,
+
+    /// Fill missing pool market fields from DefiLlama yields (market data only).
+    #[arg(long, help_heading = "Discovery")]
+    pub defillama_market: bool,
+
+    /// Resolve the discovery window from Unix timestamps instead of blocks.
+    /// Both time flags are required and cannot be combined with block ranges.
+    #[arg(
+        long,
+        value_name = "SECONDS",
+        requires = "to_time",
+        conflicts_with_all = ["blocks", "block", "from_block", "to_block", "cursor_key", "continuous"],
+        help_heading = "Discovery"
+    )]
+    pub from_time: Option<u64>,
+
+    /// End of the Unix-time discovery window (inclusive).
+    #[arg(
+        long,
+        value_name = "SECONDS",
+        requires = "from_time",
+        conflicts_with_all = ["blocks", "block", "from_block", "to_block", "cursor_key", "continuous"],
+        help_heading = "Discovery"
+    )]
+    pub to_time: Option<u64>,
+
+    /// Resume an opaque provider page with an explicit numeric block anchor.
+    /// The token is stored on a cursor-specific Stage 3 scan cursor.
+    #[arg(
+        long,
+        value_name = "TOKEN",
+        requires_all = ["from_block", "to_block"],
+        conflicts_with_all = ["from_time", "to_time", "continuous"],
+        help_heading = "Discovery"
+    )]
+    pub cursor_key: Option<String>,
 }
 
 #[derive(Args, Debug, Clone)]

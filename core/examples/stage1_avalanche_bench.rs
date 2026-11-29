@@ -597,6 +597,14 @@ fn neutral_discover_config(
         receipt_batch_blocks: args.receipt_batch_blocks,
         receipt_cache_blocks: false,
         receipt_recent_blocks: None,
+        continuous: false,
+        continuous_poll_ms: 2000,
+        continuous_max_blocks_per_tick: 64,
+        enumerate_factories: false,
+        factory_enumeration_max_pairs: 10_000,
+        dexscreener_enrich: false,
+        defillama_market: false,
+        remote_sources: Vec::new(),
     };
     std::fs::create_dir_all(format!("{out_dir}/cache"))?;
     config.output.db_path = format!(

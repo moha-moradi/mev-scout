@@ -161,3 +161,33 @@ impl RangeResolver {
         Ok(lo)
     }
 }
+
+/// Resolve an inclusive Unix-time window to concrete blocks. Timestamps are
+/// never fabricated: if the provider cannot serve a block timestamp the error
+/// is propagated instead of guessing a range and claiming exhaustive coverage.
+pub async fn resolve_time_window(
+    rpc: &RpcClient,
+    from_ts: u64,
+    to_ts: u64,
+) -> error::Result<(u64, u64)> {
+    if from_ts > to_ts {
+        return Err(error::Error::Other(
+            "time range start must not be after end".to_string(),
+        ));
+    }
+    let resolver = RangeResolver::new(rpc.clone());
+    let tip = rpc.get_block_number().await?;
+    let tip_ts = rpc.get_block_timestamp(tip).await?;
+    let end = if to_ts >= tip_ts {
+        tip
+    } else {
+        resolver.binary_search_timestamp(to_ts, 0, tip).await?
+    };
+    let start = resolver.binary_search_timestamp(from_ts, 0, end).await?;
+    if start > end {
+        return Err(error::Error::Other(
+            "time range resolved to an empty block window".to_string(),
+        ));
+    }
+    Ok((start, end))
+}

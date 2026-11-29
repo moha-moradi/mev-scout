@@ -287,6 +287,14 @@ fn config_for(args: &Args, iteration: usize) -> anyhow::Result<Config> {
         } else {
             None
         },
+        continuous: false,
+        continuous_poll_ms: 2000,
+        continuous_max_blocks_per_tick: 64,
+        enumerate_factories: false,
+        factory_enumeration_max_pairs: 10_000,
+        dexscreener_enrich: false,
+        defillama_market: false,
+        remote_sources: Vec::new(),
     };
 
     let db_dir = format!("{}/cache", args.out_dir);

@@ -1,9 +1,12 @@
 //! Pool discovery command (orchestration lives in `mev_scout_core::jobs`).
 use crate::cli::DiscoverArgs;
 use crate::job_progress::JobProgress;
+use anyhow::Context;
 use mev_scout_core::config::Config;
 use mev_scout_core::dex_type::DexType;
-use mev_scout_core::jobs::DiscoverOpts;
+use mev_scout_core::jobs::{
+    job_discover, job_discover_cursor_page, job_discover_time_range, DiscoverOpts,
+};
 use mev_scout_core::pool::discovery::DiscoveredPool;
 use mev_scout_core::types::OutputFormat;
 
@@ -34,8 +37,34 @@ pub async fn cmd_discover(
     let mut opts = DiscoverOpts::from_config(config);
     opts.incremental = incremental;
     opts.json = json;
+    opts.continuous |= args.continuous;
+    if let Some(poll_ms) = args.continuous_poll_ms {
+        opts.continuous_poll_ms = poll_ms;
+    }
+    opts.enumerate_factories |= args.enumerate_factories;
+    opts.dexscreener_enrich |= args.dexscreener_enrich;
+    opts.defillama_market |= args.defillama_market;
 
-    let outcome = mev_scout_core::jobs::job_discover(config, &opts, progress).await?;
+    let outcome = match (args.from_time, args.to_time) {
+        (Some(from_ts), Some(to_ts)) => {
+            job_discover_time_range(config, &opts, from_ts, to_ts, progress).await?
+        }
+        _ => match args.cursor_key.as_deref() {
+            Some(cursor_key) => {
+                let from = args
+                    .block_range
+                    .from_block
+                    .context("--cursor-key requires --from-block")?;
+                let to = args
+                    .block_range
+                    .to_block
+                    .context("--cursor-key requires --to-block")?;
+                job_discover_cursor_page(config, &opts, Some(cursor_key), from, to, progress)
+                    .await?
+            }
+            None => job_discover(config, &opts, progress).await?,
+        },
+    };
 
     if outcome.pools_found == 0 && outcome.active_blocks == 0 && incremental {
         return Ok(());

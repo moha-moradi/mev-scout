@@ -296,15 +296,23 @@ mev-scout discover --blocks 2000
 mev-scout discover --block 65000000
 mev-scout discover --from-block 65000000 --to-block 65000100
 mev-scout discover                          # incremental over a warm cache
+mev-scout discover --from-time 1735689600 --to-time 1735776000
+mev-scout discover --from-block 65000000 --to-block 65000100 --cursor-key page-2
+mev-scout discover --continuous                           # local-only head polling
 # source / enrich / chunking / health check → [discover] in TOML
 # machine-readable listing → output = "json" in TOML
 ```
 
 | Flag / config | Concept |
 |---|---|
-| `[discover].source` | `hybrid` (default) \| `remote` \| `onchain` |
+| `[discover].source` | `hybrid` (default) \| `remote` \| `onchain` \| `receipts` |
 | `[discover].enrich` | Fill TVL on on-chain pools without adding remote-only rows |
 | `--blocks` / `--block` / `--from-block`+`--to-block` | Lookback window, at most one form |
+| `--from-time`+`--to-time` | Resolve an inclusive Unix-time window to blocks; separate `time_range` cursors |
+| `--cursor-key TOKEN` | Opaque page token with an explicit block range; cursor advances only after a contiguous exhaustive window |
+| `--continuous` / `--continuous-poll-ms` | Local head-polling discovery; remote/enrichment flags are rejected |
+| `--enumerate-factories` | Add bounded `allPairsLength`/`allPairs` bootstrap evidence |
+| `--dexscreener-enrich` / `--defillama-market` | Market-only enrichment; never adds or re-keys pools |
 | `--incremental` | Resume from max cached `creation_block` |
 | *(no range)* | Same as `--incremental` when the cache is populated, else `pool_discovery_lookback_blocks` → tip |
 | `[discover].lookback_days` | Optional override of chain `pool_discovery_lookback_blocks` |

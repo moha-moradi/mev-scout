@@ -117,6 +117,27 @@ fn explorer_help_lists_subcommands() {
 }
 
 #[test]
+fn discover_help_lists_phase3_runtime_flags() {
+    let ws = temp_ws("args_discover_phase3_help");
+    let out = run(&ws, &["discover", "--help"]);
+    expect_ok(&out, "discover --help");
+    for flag in [
+        "--continuous",
+        "--enumerate-factories",
+        "--dexscreener-enrich",
+        "--defillama-market",
+        "--from-time",
+        "--to-time",
+        "--cursor-key",
+    ] {
+        assert!(
+            out.stdout.contains(flag),
+            "discover --help missing Phase 3 flag '{flag}'"
+        );
+    }
+}
+
+#[test]
 fn live_help_lists_ledger_flags() {
     let ws = temp_ws("args_live_ledger_help");
     let out = run(&ws, &["live", "--help"]);

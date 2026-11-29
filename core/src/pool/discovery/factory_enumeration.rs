@@ -9,6 +9,9 @@
 use alloy::primitives::{keccak256, Address, Bytes, U256};
 use anyhow::Context;
 
+use super::source::{Coverage, FailureKind, SourceError, SourceResult};
+use super::{DiscoveredPool, ResolvedFactories};
+use crate::dex_type::DexType;
 use crate::rpc::RpcClient;
 
 /// Enumeration primitive offered by a protocol family.
@@ -159,8 +162,9 @@ pub async fn enumerate_pair_array(
     max_pairs: usize,
 ) -> anyhow::Result<(Vec<Address>, bool)> {
     let declared = pair_count(rpc, factory, block).await?;
-    let budgeted = (declared as usize).min(max_pairs);
-    let truncated = budgeted < declared as usize;
+    let declared_usize = usize::try_from(declared).unwrap_or(usize::MAX);
+    let budgeted = declared_usize.min(max_pairs);
+    let truncated = budgeted < declared_usize;
     let mut pairs = Vec::with_capacity(budgeted);
     for index in 0..budgeted {
         pairs.push(pair_at(rpc, factory, index as u64, block).await?);
@@ -193,6 +197,136 @@ pub async fn lookup_cl_pool(
     Ok((!address.is_zero()).then_some(address))
 }
 
+/// Hard budget applied by production factory enumeration. A truncated window
+/// is `bounded` and can never advance an exhaustive cursor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EnumerationBudget {
+    pub max_pairs_per_factory: usize,
+}
+
+/// One configured factory plus its explicitly declared support row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FactoryEnumerationCall {
+    pub factory: Address,
+    pub protocol: &'static str,
+    pub support: FactoryEnumerationSupport,
+}
+
+fn dex_type_for(protocol: &str) -> DexType {
+    match protocol {
+        "uniswap_v2" => DexType::UniswapV2,
+        "solidly" => DexType::Solidly,
+        "camelot_v2" => DexType::Camelot,
+        "uniswap_v3" => DexType::UniswapV3,
+        "curve_ng" => DexType::Curve,
+        _ => DexType::Unknown,
+    }
+}
+
+/// Map resolved factory lists to only the protocols that have a usable
+/// on-chain pair-array enumeration method. Lookup-only, registry-only and
+/// unsupported families are deliberately absent instead of producing an empty
+/// success that could be mistaken for coverage.
+pub fn enumeration_calls(factories: &ResolvedFactories) -> Vec<FactoryEnumerationCall> {
+    let mut calls = Vec::new();
+    let mut push = |protocol: &'static str, addresses: &[Address]| {
+        let support = support_for(protocol);
+        if support.support == EnumerationSupport::PairArray && support.exhaustive {
+            for &factory in addresses {
+                calls.push(FactoryEnumerationCall {
+                    factory,
+                    protocol,
+                    support,
+                });
+            }
+        }
+    };
+    push("uniswap_v2", &factories.v2_factories);
+    push("solidly", &factories.solidly_factories);
+    push("camelot_v2", &factories.camelot_factories);
+    calls
+}
+
+/// Enumerate configured pair-array factories into provisional inventory rows.
+/// Failures are isolated per factory and preserve successful sibling results.
+/// Coverage is exhaustive only when every configured factory completed within
+/// its budget; any truncation or provider error downgrades the result.
+pub async fn enumerate_factories(
+    rpc: &RpcClient,
+    calls: &[FactoryEnumerationCall],
+    block: u64,
+    budget: EnumerationBudget,
+) -> SourceResult<DiscoveredPool> {
+    let mut result = SourceResult::new("factory_enumeration", super::source::RequestKind::Snapshot);
+    let mut truncated = false;
+    let mut failures = 0usize;
+    let mut requests = 0u64;
+
+    if calls.is_empty() {
+        result.add_error(SourceError::new(
+            FailureKind::BadSchema,
+            "no configured factory supports exhaustive pair-array enumeration",
+        ));
+        return result.with_coverage(Coverage::Unknown);
+    }
+
+    for call in calls {
+        if call.support.support != EnumerationSupport::PairArray || !call.support.exhaustive {
+            result.add_error(SourceError::new(
+                FailureKind::BadSchema,
+                format!(
+                    "{} declares {:?}; no pair-array enumeration is available",
+                    call.protocol, call.support.support
+                ),
+            ));
+            failures += 1;
+            continue;
+        }
+        match enumerate_pair_array(rpc, call.factory, block, budget.max_pairs_per_factory).await {
+            Ok((pairs, was_truncated)) => {
+                requests += 1 + pairs.len() as u64;
+                truncated |= was_truncated;
+                for pair in pairs {
+                    result.values.push(
+                        DiscoveredPool::new(
+                            pair,
+                            Address::ZERO,
+                            Address::ZERO,
+                            0,
+                            dex_type_for(call.protocol),
+                            0,
+                        )
+                        .with_factory(Some(call.factory))
+                        .with_dex_name(Some(call.protocol.to_string())),
+                    );
+                }
+            }
+            Err(error) => {
+                let message = format!(
+                    "factory enumeration failed for {} at {}: {error:#}",
+                    call.protocol, call.factory
+                );
+                tracing::warn!("{message}");
+                result.add_error(SourceError::new(
+                    FailureKind::from_message(&message),
+                    message,
+                ));
+                failures += 1;
+            }
+        }
+    }
+
+    result.cost.requests = Some(requests);
+    let coverage = if failures > 0 {
+        Coverage::ProviderLimited
+    } else if truncated {
+        Coverage::Bounded
+    } else {
+        Coverage::Exhaustive
+    };
+    result.with_coverage(coverage)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,6 +338,101 @@ mod tests {
         assert!(!unknown.exhaustive);
         assert!(support_for("UNISWAP_V2").exhaustive);
         assert!(!support_for("uniswap_v3").exhaustive);
+    }
+
+    #[test]
+    fn enumeration_calls_include_only_pair_array_factories() {
+        let v2 = Address::repeat_byte(0x11);
+        let solidly = Address::repeat_byte(0x22);
+        let v3 = Address::repeat_byte(0x33);
+        let factories = ResolvedFactories {
+            v2_factories: vec![v2],
+            solidly_factories: vec![solidly],
+            v3_factories: vec![v3],
+            ..ResolvedFactories::default()
+        };
+        let calls = enumeration_calls(&factories);
+        assert_eq!(calls.len(), 2);
+        assert!(calls
+            .iter()
+            .all(|c| c.support.support == EnumerationSupport::PairArray));
+        assert!(calls.iter().all(|c| c.factory != v3));
+        assert_eq!(dex_type_for("camelot_v2"), DexType::Camelot);
+    }
+
+    #[tokio::test]
+    async fn production_enumeration_budget_downgrades_coverage_without_fabricating_pairs() {
+        use serde_json::Value;
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(move |request: &wiremock::Request| {
+                let call: Value = serde_json::from_slice(&request.body).unwrap();
+                let id = call["id"].clone();
+                let method = call["method"].as_str().unwrap_or_default();
+                let result = if method == "eth_call" {
+                    let data = call["params"][0]["data"]
+                        .as_str()
+                        .or_else(|| call["params"][0]["input"].as_str())
+                        .unwrap_or_default();
+                    if data.starts_with("0x574f2ba3") {
+                        // allPairsLength() == 3
+                        serde_json::json!(format!("0x{:064x}", 3))
+                    } else {
+                        // allPairs(uint256) -> one deterministic address word.
+                        let address = hex::encode(Address::repeat_byte(0x11).as_slice());
+                        serde_json::json!(format!("0x{}{}", "0".repeat(24), address))
+                    }
+                } else if method == "eth_chainId" {
+                    serde_json::json!("0xa86a")
+                } else {
+                    serde_json::json!("0x100")
+                };
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": result,
+                }))
+            })
+            .mount(&server)
+            .await;
+
+        let uri = server.uri();
+        let rpc = crate::rpc::RpcClient::from_urls(&[uri.as_str()], 43114).unwrap();
+        rpc.with_provider_archive(&[true]).await;
+        let calls = vec![FactoryEnumerationCall {
+            factory: Address::repeat_byte(0x22),
+            protocol: "uniswap_v2",
+            support: support_for("uniswap_v2"),
+        }];
+
+        let bounded = enumerate_factories(
+            &rpc,
+            &calls,
+            100,
+            EnumerationBudget {
+                max_pairs_per_factory: 2,
+            },
+        )
+        .await;
+        assert_eq!(bounded.coverage, Coverage::Bounded, "{:?}", bounded.errors);
+        assert_eq!(bounded.values.len(), 2);
+        assert!(bounded.errors.is_empty(), "{:?}", bounded.errors);
+
+        let complete = enumerate_factories(
+            &rpc,
+            &calls,
+            100,
+            EnumerationBudget {
+                max_pairs_per_factory: 3,
+            },
+        )
+        .await;
+        assert_eq!(complete.coverage, Coverage::Exhaustive);
+        assert_eq!(complete.values.len(), 3);
+        assert!(complete.errors.is_empty());
     }
 
     #[test]

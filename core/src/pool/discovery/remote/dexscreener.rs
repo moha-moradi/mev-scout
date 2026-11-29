@@ -45,6 +45,30 @@ impl DexScreenerClient {
         Self { client, base_url }
     }
 
+    /// Fetch pools for one token via the documented `/token-pairs/v1` endpoint.
+    /// The response is an array of pair objects; no address is synthesized and
+    /// `pairCreatedAt` (milliseconds) is never treated as a block number.
+    pub async fn fetch_pairs_for_token(
+        &self,
+        chain: &str,
+        token: alloy::primitives::Address,
+        min_tvl: Option<f64>,
+    ) -> anyhow::Result<Vec<RemotePool>> {
+        let (chain_id, _) = chain_profile(chain)
+            .ok_or_else(|| anyhow::anyhow!("unknown chain '{chain}' — no DexScreener profile"))?;
+        let url = format!(
+            "{}/token-pairs/v1/{}/{}",
+            self.base_url,
+            chain_id,
+            crate::utils::urlencode(&format!("{token:#x}"))
+        );
+        let response = super::fetch_with_retry(&self.client, "DexScreener", &url).await?;
+        let mut by_addr = HashMap::new();
+        let mut warned = HashSet::new();
+        merge_pairs_payload(&response, chain_id, min_tvl, &mut by_addr, &mut warned);
+        Ok(by_addr.into_values().collect())
+    }
+
     /// Fetch pools touching the chain's hub tokens, up to `max_pools`, filtered by `min_tvl`.
     ///
     /// Individual hub queries are best-effort: one failing symbol does not
@@ -102,6 +126,22 @@ impl DexScreenerClient {
 impl Default for DexScreenerClient {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Accept both the documented top-level array and the search-style wrapper.
+fn merge_pairs_payload(
+    json: &Value,
+    chain_id: &str,
+    min_tvl: Option<f64>,
+    out: &mut HashMap<String, RemotePool>,
+    warned: &mut HashSet<String>,
+) {
+    if json.is_array() {
+        let wrapped = serde_json::json!({ "pairs": json });
+        merge_pairs(&wrapped, chain_id, min_tvl, out, warned);
+    } else {
+        merge_pairs(json, chain_id, min_tvl, out, warned);
     }
 }
 

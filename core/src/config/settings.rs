@@ -95,6 +95,31 @@ pub struct BacktestConfig {
     pub record_rejections: bool,
 }
 
+/// Explicitly configured official-API / subgraph source. No endpoint is
+/// hardcoded: name, URL, field paths and optional query come from config.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteSourceConfig {
+    pub name: String,
+    pub url: String,
+    /// Dotted JSON path to the pool array (e.g. `data.pools`).
+    pub pools_path: String,
+    pub address_field: String,
+    pub token0_field: String,
+    pub token1_field: String,
+    /// When set, the request is a GraphQL POST with this query string.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dex_hint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tvl_field: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume_24h_field: Option<String>,
+    /// Environment variable name holding a bearer token; never a literal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_env: Option<String>,
+}
+
 /// Discover sub-config: `[discover]` TOML section.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiscoverConfig {
@@ -145,6 +170,30 @@ pub struct DiscoverConfig {
     /// go to provider 0, with older blocks going to provider 1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub receipt_recent_blocks: Option<u64>,
+    /// Run head-polling continuous discovery (pure local sources only).
+    #[serde(default)]
+    pub continuous: bool,
+    /// Milliseconds between head polls (default: 2000).
+    #[serde(default = "default_continuous_poll_ms")]
+    pub continuous_poll_ms: u64,
+    /// Maximum blocks per polling tick (default: 64).
+    #[serde(default = "default_continuous_max_blocks")]
+    pub continuous_max_blocks_per_tick: u64,
+    /// Add bounded factory enumeration as bootstrap evidence (off by default).
+    #[serde(default)]
+    pub enumerate_factories: bool,
+    /// Hard cap per enumerable factory (default: 10000).
+    #[serde(default = "default_factory_enumeration_max_pairs")]
+    pub factory_enumeration_max_pairs: usize,
+    /// Fill missing market fields from DexScreener token-pair lookups.
+    #[serde(default)]
+    pub dexscreener_enrich: bool,
+    /// Fill missing market fields from DefiLlama yields (never creates pools).
+    #[serde(default)]
+    pub defillama_market: bool,
+    /// Explicit official-API / subgraph adapters. Empty unless configured.
+    #[serde(default)]
+    pub remote_sources: Vec<RemoteSourceConfig>,
 }
 
 /// Live sub-config: `[live]` TOML section.
@@ -415,6 +464,15 @@ fn default_discover_max_pools() -> usize {
 fn default_receipt_batch_blocks() -> u64 {
     4
 }
+fn default_continuous_poll_ms() -> u64 {
+    2000
+}
+fn default_continuous_max_blocks() -> u64 {
+    64
+}
+fn default_factory_enumeration_max_pairs() -> usize {
+    10_000
+}
 fn default_live_poll_ms() -> u64 {
     2000
 }
@@ -578,6 +636,14 @@ impl Default for DiscoverConfig {
             receipt_batch_blocks: default_receipt_batch_blocks(),
             receipt_cache_blocks: false,
             receipt_recent_blocks: None,
+            continuous: false,
+            continuous_poll_ms: default_continuous_poll_ms(),
+            continuous_max_blocks_per_tick: default_continuous_max_blocks(),
+            enumerate_factories: false,
+            factory_enumeration_max_pairs: default_factory_enumeration_max_pairs(),
+            dexscreener_enrich: false,
+            defillama_market: false,
+            remote_sources: Vec::new(),
         }
     }
 }

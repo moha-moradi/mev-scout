@@ -38,6 +38,9 @@ pub struct WindowFinalize<'a> {
     pub attempt_no: Option<i64>,
     pub head_hash: Option<&'a str>,
     pub coverage: &'a str,
+    /// Opaque provider page token. Persisted only when this window actually
+    /// advances the cursor; never set from an unverified page response.
+    pub cursor_key: Option<&'a str>,
     pub successful: &'a [(u64, u64)],
     pub failed: &'a [(u64, u64)],
     pub error: Option<&'a str>,
@@ -646,7 +649,7 @@ impl SqliteStore {
                         input.subject,
                         input.request_kind,
                         window.to_block as i64,
-                        Option::<&str>::None,
+                        input.cursor_key,
                         input.head_hash,
                         v14::now_string(),
                     ],
