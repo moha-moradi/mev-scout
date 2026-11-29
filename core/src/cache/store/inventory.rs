@@ -30,6 +30,17 @@ pub struct Observation<'a> {
     pub legacy: &'a PoolInfo,
 }
 
+/// Provenance attached by a Stage 3 acquisition run. All fields are optional:
+/// legacy adapters keep using the empty context.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ObservationContext<'a> {
+    pub run_id: Option<&'a str>,
+    pub endpoint: Option<&'a str>,
+    pub block_hash: Option<&'a str>,
+    pub tx_hash: Option<&'a str>,
+    pub log_index: Option<u64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WindowClaim {
     pub window_key: String,
@@ -309,6 +320,27 @@ impl super::SqliteStore {
         authority: &str,
         block_number: Option<u64>,
     ) -> anyhow::Result<()> {
+        self.record_discovered_pool_with_context(
+            pool,
+            source,
+            method,
+            authority,
+            block_number,
+            ObservationContext::default(),
+        )
+    }
+
+    /// Stage 3 writer: attributes a pool observation to a source run and, when
+    /// available, the exact canonical block/transaction/log that produced it.
+    pub fn record_discovered_pool_with_context(
+        &self,
+        pool: &DiscoveredPool,
+        source: &str,
+        method: &str,
+        authority: &str,
+        block_number: Option<u64>,
+        context: ObservationContext<'_>,
+    ) -> anyhow::Result<()> {
         let info: PoolInfo = pool.clone().into();
         let chain_id = self.chain_id();
         let key = PoolKey::from_pool_info(chain_id, &info);
@@ -329,12 +361,12 @@ impl super::SqliteStore {
                 authority,
                 source,
                 method,
-                run_id: None,
-                endpoint: None,
+                run_id: context.run_id,
+                endpoint: context.endpoint,
                 block_number: block_number.or(Some(pool.creation_block)),
-                block_hash: None,
-                tx_hash: None,
-                log_index: None,
+                block_hash: context.block_hash,
+                tx_hash: context.tx_hash,
+                log_index: context.log_index,
                 raw_identifier: Some(&raw_identifier),
                 payload_json: serde_json::to_string(&payload)?,
                 roles,

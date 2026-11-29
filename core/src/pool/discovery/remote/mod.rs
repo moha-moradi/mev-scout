@@ -27,6 +27,9 @@ use alloy::primitives::Address;
 use serde_json::Value;
 
 use crate::dex_type::DexType;
+use crate::pool::discovery::source::{
+    Coverage, DiscoveryAdapter, FailureKind, RequestKind, SourceError, SourceResult,
+};
 use crate::pool::discovery::DiscoveredPool;
 
 // ── Shared remote helpers ───────────────────────────────────────────────
@@ -293,29 +296,78 @@ pub async fn discover_via_geckoterminal(
     max_pools: Option<usize>,
     min_tvl: Option<f64>,
 ) -> Vec<DiscoveredPool> {
-    let client = geckoterminal::GeckoTerminalClient::new();
-    match client.fetch_top_pools(chain, max_pools, min_tvl).await {
-        Ok(pools) if (max_pools.is_none() || pools.len() < max_pools.unwrap_or(0)) => {
-            let cap = max_pools.unwrap_or(pools.len());
-            tracing::info!(
-                "GeckoTerminal chain-wide query returned {}/{} pools — trying per-DEX fallback",
-                pools.len(),
-                cap
-            );
-            match supplement_via_per_dex(&client, chain, pools, max_pools, min_tvl).await {
-                Ok(p) => p.into_iter().map(|r| r.into()).collect(),
-                Err(e) => {
-                    tracing::warn!("GeckoTerminal per-DEX fallback failed: {:#}", e);
-                    Vec::new()
-                }
+    discover_via_geckoterminal_result(chain, max_pools, min_tvl)
+        .await
+        .values
+}
+
+/// Adapter-level GeckoTerminal result. Errors are returned alongside whatever
+/// chain-wide rows succeeded so sibling adapters cannot be zeroed out.
+async fn discover_via_geckoterminal_result(
+    chain: &str,
+    max_pools: Option<usize>,
+    min_tvl: Option<f64>,
+) -> SourceResult<DiscoveredPool> {
+    discover_via_geckoterminal_with_client(
+        geckoterminal::GeckoTerminalClient::new(),
+        chain,
+        max_pools,
+        min_tvl,
+    )
+    .await
+}
+
+/// Same as [`discover_via_geckoterminal_result`] with an injectable client.
+/// Keeps the chain-wide result even when the per-DEX ladder fails: a failed
+/// enrichment step must never erase a successful source result.
+async fn discover_via_geckoterminal_with_client(
+    client: geckoterminal::GeckoTerminalClient,
+    chain: &str,
+    max_pools: Option<usize>,
+    min_tvl: Option<f64>,
+) -> SourceResult<DiscoveredPool> {
+    let mut result = SourceResult::new("geckoterminal", RequestKind::Snapshot);
+    let mut pools = match client.fetch_top_pools(chain, max_pools, min_tvl).await {
+        Ok(pools) => pools,
+        Err(e) => {
+            let message = format!("GeckoTerminal fetch failed: {e:#}");
+            tracing::warn!("{message}");
+            result.add_error(SourceError::new(
+                FailureKind::from_message(&message),
+                message,
+            ));
+            return result;
+        }
+    };
+    result.coverage = Coverage::Bounded;
+    if max_pools.is_none() || pools.len() < max_pools.unwrap_or(0) {
+        let cap = max_pools.unwrap_or(pools.len());
+        tracing::info!(
+            "GeckoTerminal chain-wide query returned {}/{} pools — trying per-DEX fallback",
+            pools.len(),
+            cap
+        );
+        let chain_wide = pools.clone();
+        match supplement_via_per_dex(&client, chain, pools, max_pools, min_tvl).await {
+            Ok((supplemented, errors)) => {
+                pools = supplemented;
+                result.errors.extend(errors);
+            }
+            Err(e) => {
+                let message = format!(
+                    "GeckoTerminal per-DEX fallback failed; preserving chain-wide result: {e:#}"
+                );
+                tracing::warn!("{message}");
+                result.add_error(SourceError::new(
+                    FailureKind::from_message(&message),
+                    message,
+                ));
+                pools = chain_wide;
             }
         }
-        Ok(pools) => pools.into_iter().map(|r| r.into()).collect(),
-        Err(e) => {
-            tracing::warn!("GeckoTerminal fetch failed: {:#}", e);
-            Vec::new()
-        }
     }
+    result.values = pools.into_iter().map(|r| r.into()).collect();
+    result
 }
 
 /// Curated per-DEX slug priority list, mirroring
@@ -414,10 +466,10 @@ async fn supplement_via_per_dex(
     mut pools: Vec<RemotePool>,
     max_pools: Option<usize>,
     min_tvl: Option<f64>,
-) -> anyhow::Result<Vec<RemotePool>> {
+) -> anyhow::Result<(Vec<RemotePool>, Vec<SourceError>)> {
     let cap = max_pools.unwrap_or(1000);
     if pools.len() >= cap {
-        return Ok(pools);
+        return Ok((pools, Vec::new()));
     }
     let dexes = client.fetch_network_dexes(chain).await?;
     // Curated priority list first (volume-ranked venues), then the enumerated
@@ -436,6 +488,7 @@ async fn supplement_via_per_dex(
         }
     }
     let seen: std::collections::HashSet<Address> = pools.iter().map(|p| p.address).collect();
+    let mut errors = Vec::new();
     for dex in queue {
         if pools.len() >= cap {
             break;
@@ -457,7 +510,12 @@ async fn supplement_via_per_dex(
                 }
             }
             Err(e) => {
-                tracing::debug!("Per-DEX '{dex}' fetch failed, skipping: {e:#}");
+                let message = format!("Per-DEX '{dex}' fetch failed, skipping: {e:#}");
+                tracing::debug!("{message}");
+                errors.push(SourceError::new(
+                    FailureKind::from_message(&message),
+                    message,
+                ));
             }
         }
     }
@@ -468,7 +526,7 @@ async fn supplement_via_per_dex(
             .unwrap_or(std::cmp::Ordering::Equal)
     });
     pools.truncate(cap);
-    Ok(pools)
+    Ok((pools, errors))
 }
 
 /// Fetch pools from DexScreener (free, no key) — redundancy source.
@@ -477,13 +535,109 @@ pub async fn discover_via_dexscreener(
     max_pools: Option<usize>,
     min_tvl: Option<f64>,
 ) -> Vec<DiscoveredPool> {
+    discover_via_dexscreener_result(chain, max_pools, min_tvl)
+        .await
+        .values
+}
+
+async fn discover_via_dexscreener_result(
+    chain: &str,
+    max_pools: Option<usize>,
+    min_tvl: Option<f64>,
+) -> SourceResult<DiscoveredPool> {
+    let mut result = SourceResult::new("dexscreener", RequestKind::Snapshot);
     let client = dexscreener::DexScreenerClient::new();
     match client.fetch_pools(chain, max_pools, min_tvl).await {
-        Ok(pools) => pools.into_iter().map(|r| r.into()).collect(),
-        Err(e) => {
-            tracing::warn!("DexScreener fetch failed: {:#}", e);
-            Vec::new()
+        Ok(pools) => {
+            result.coverage = Coverage::Bounded;
+            result.values = pools.into_iter().map(|r| r.into()).collect();
         }
+        Err(e) => {
+            let message = format!("DexScreener fetch failed: {e:#}");
+            tracing::warn!("{message}");
+            result.add_error(SourceError::new(
+                FailureKind::from_message(&message),
+                message,
+            ));
+        }
+    }
+    result
+}
+
+/// Explicit registry of bootstrap/enrichment adapters. `none()` is used by
+/// continuous on-chain discovery so no path can wait on an external indexer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RemoteAdapterRegistry {
+    pub geckoterminal: bool,
+    pub dexscreener: bool,
+}
+
+impl Default for RemoteAdapterRegistry {
+    fn default() -> Self {
+        Self {
+            geckoterminal: true,
+            dexscreener: true,
+        }
+    }
+}
+
+impl RemoteAdapterRegistry {
+    /// No external adapters — continuous discovery must still complete.
+    pub fn none() -> Self {
+        Self {
+            geckoterminal: false,
+            dexscreener: false,
+        }
+    }
+
+    /// Whether any external adapter is enabled. Continuous on-chain mode uses
+    /// `none()`, so this is `false` and no indexer is contacted.
+    pub fn any_enabled(&self) -> bool {
+        self.geckoterminal || self.dexscreener
+    }
+
+    /// Invoke every enabled adapter and merge by address. One adapter's error
+    /// is recorded but never erases a sibling's successful rows.
+    pub async fn discover(
+        &self,
+        chain: &str,
+        max_pools: Option<usize>,
+        min_tvl: Option<f64>,
+    ) -> SourceResult<DiscoveredPool> {
+        let mut combined = SourceResult::new("remote", RequestKind::Snapshot);
+        if self.geckoterminal {
+            combined.extend(discover_via_geckoterminal_result(chain, max_pools, min_tvl).await);
+        }
+        if self.dexscreener {
+            combined.extend(discover_via_dexscreener_result(chain, max_pools, min_tvl).await);
+        }
+        // A listing API is never exhaustive. Report Unknown when nothing was
+        // obtained, so an empty result cannot be confused with a complete scan.
+        combined.coverage = if combined.values.is_empty() {
+            Coverage::Unknown
+        } else {
+            Coverage::Bounded
+        };
+        combined
+    }
+}
+
+impl DiscoveryAdapter for RemoteAdapterRegistry {
+    fn name(&self) -> &'static str {
+        "remote"
+    }
+
+    fn request_kind(&self) -> RequestKind {
+        RequestKind::Snapshot
+    }
+
+    fn fetch<'a>(
+        &'a self,
+        chain: &'a str,
+        max_pools: Option<usize>,
+        min_tvl: Option<f64>,
+    ) -> impl std::future::Future<Output = SourceResult<DiscoveredPool>> + Send + 'a {
+        self.discover(chain, max_pools, min_tvl)
     }
 }
 
@@ -497,20 +651,13 @@ pub async fn discover_via_remote(
     max_pools: Option<usize>,
     min_tvl: Option<f64>,
 ) -> Vec<DiscoveredPool> {
-    let mut pools = discover_via_geckoterminal(chain, max_pools, min_tvl).await;
-    let extra = discover_via_dexscreener(chain, max_pools, min_tvl).await;
-    if !extra.is_empty() {
-        pools = merge_pools(pools, extra);
-        pools.sort_by(|a, b| {
-            b.tvl_usd
-                .partial_cmp(&a.tvl_usd)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-    }
-    if pools.is_empty() {
+    let result = RemoteAdapterRegistry::default()
+        .discover(chain, max_pools, min_tvl)
+        .await;
+    if result.values.is_empty() {
         tracing::warn!("All remote pool sources returned 0 pools for chain '{chain}'");
     }
-    pools
+    result.values
 }
 
 /// Union helper: merge multiple `DiscoveredPool` vecs by address using
@@ -673,5 +820,98 @@ mod tests {
             infer_dex_type(Some("Trader Joe LB"), &[]),
             DexType::UniswapV2
         );
+    }
+
+    #[tokio::test]
+    async fn per_dex_failure_preserves_successful_rows_and_records_error() {
+        use wiremock::matchers::{method, path, path_regex, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let pool_row = |addr: &str, tvl: i64| {
+            serde_json::json!({
+                "id": format!("polygon_pos_{addr}"),
+                "attributes": {
+                    "address": addr,
+                    "reserve_in_usd": tvl.to_string()
+                },
+                "relationships": {
+                    "base_token": {"data": {"id": "polygon_pos_0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},
+                    "quote_token": {"data": {"id": "polygon_pos_0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}
+                }
+            })
+        };
+
+        Mock::given(method("GET"))
+            .and(path("/api/v2/networks/polygon_pos/pools"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "data": [pool_row("0x1111111111111111111111111111111111111111", 9000)],
+                "included": []
+            })))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v2/networks/polygon_pos/dexes"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "data": [
+                    {"id": "good-dex", "type": "dex"},
+                    {"id": "bad-dex", "type": "dex"}
+                ]
+            })))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v2/networks/polygon_pos/dexes/good-dex/pools"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "data": [pool_row("0x2222222222222222222222222222222222222222", 8000)],
+                "included": []
+            })))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v2/networks/polygon_pos/dexes/bad-dex/pools"))
+            .respond_with(ResponseTemplate::new(500).set_body_string("forced per-DEX failure"))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        // Curated slugs queried before the enumerated DEXes are absent.
+        Mock::given(method("GET"))
+            .and(path_regex("/api/v2/networks/polygon_pos/dexes/.*/pools"))
+            .respond_with(ResponseTemplate::new(404).set_body_string("unknown dex"))
+            .with_priority(10)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(query_param("page", "1"))
+            .respond_with(ResponseTemplate::new(404).set_body_string("unknown path"))
+            .with_priority(10)
+            .mount(&server)
+            .await;
+
+        let client = geckoterminal::GeckoTerminalClient::with_base(server.uri());
+        let result = discover_via_geckoterminal_with_client(client, "polygon", Some(3), None).await;
+        assert_eq!(
+            result.values.len(),
+            2,
+            "the failed DEX must not erase siblings"
+        );
+        assert_eq!(result.coverage, Coverage::Bounded);
+        assert!(
+            result.errors.iter().any(|e| e.message.contains("bad-dex")),
+            "the failed DEX must be reported as an error"
+        );
+    }
+
+    #[tokio::test]
+    async fn all_external_adapters_disabled_returns_an_empty_unknown_result() {
+        let result = RemoteAdapterRegistry::none()
+            .discover("polygon", Some(10), None)
+            .await;
+        assert!(result.values.is_empty());
+        assert!(result.errors.is_empty());
+        assert_eq!(result.coverage, Coverage::Unknown);
     }
 }

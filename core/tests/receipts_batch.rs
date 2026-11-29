@@ -100,7 +100,11 @@ async fn pinned_multi_block_batch_uses_the_selected_provider() {
         1
     );
     assert!(
-        first.received_requests().await.expect("request log").is_empty(),
+        first
+            .received_requests()
+            .await
+            .expect("request log")
+            .is_empty(),
         "pinned provider 0 must not receive traffic"
     );
 }
@@ -152,6 +156,7 @@ async fn null_receipts_mark_the_window_failed_and_skip_the_watermark() {
             provider_idx: Some(0),
             mixed_recent: None,
             concurrency: 1,
+            receipt_tx_fallback: false,
             on_window: None,
         },
     )

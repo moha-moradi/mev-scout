@@ -11,8 +11,12 @@ pub(crate) mod integrity;
 pub(crate) mod inventory;
 pub(crate) mod manifests;
 pub(crate) mod pools;
+pub(crate) mod stage3;
 pub(crate) mod ticks;
 pub(crate) mod v14;
+
+pub use inventory::ObservationContext;
+pub use stage3::{ScanCursorState, WindowFinalize, WindowFinalizeOutcome};
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -91,7 +95,7 @@ impl SqliteStore {
     }
 
     /// Current schema version. Increment when adding a migration below.
-    const SCHEMA_VERSION: u64 = 14;
+    const SCHEMA_VERSION: u64 = 15;
 
     /// Create the SQLite schema if it does not exist.
     fn initialize_tables(&self, chain_id: Option<u64>) -> anyhow::Result<()> {
@@ -252,12 +256,26 @@ impl SqliteStore {
 
         if current_version < Self::SCHEMA_VERSION {
             let has_pool_info = v14::table_exists(&conn, "pool_info")?;
+            let legacy_table: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'pool_info'",
+                [],
+                |row| row.get(0),
+            )?;
             let legacy_pool_count = if has_pool_info {
-                conn.query_row("SELECT COUNT(*) FROM pool_info", [], |row| row.get::<_, i64>(0))?
+                conn.query_row("SELECT COUNT(*) FROM pool_info", [], |row| {
+                    row.get::<_, i64>(0)
+                })?
             } else {
                 0
             };
-            if has_pool_info && legacy_pool_count > 0 {
+            if current_version == 14 && legacy_table == 0 {
+                // A v14 database has read-only views, not a legacy table. The
+                // v15 tables are additive; preserve every inventory row.
+                v14::migrate_v14_to_v15(&conn)?;
+                if let Some(chain_id) = chain_id {
+                    Self::write_chain_id(&conn, chain_id)?;
+                }
+            } else if has_pool_info && legacy_pool_count > 0 {
                 let existing_chain_id = Self::stored_chain_id(&conn)?;
                 let migration_chain_id = match chain_id {
                     Some(chain_id) => {

@@ -62,6 +62,11 @@ fn v13_fixture(path: &Path, rows: &[PoolInfo], seed_version: bool, sparse: bool)
         DROP TABLE IF EXISTS pool_identity;
         DROP TABLE IF EXISTS pool_status;
         DROP TABLE IF EXISTS scan_window;
+        DROP TABLE IF EXISTS scan_attempt;
+        DROP TABLE IF EXISTS scan_segment;
+        DROP TABLE IF EXISTS scan_cursor;
+        DROP TABLE IF EXISTS source_run;
+        DROP TABLE IF EXISTS discovery_source;
         DROP TABLE IF EXISTS reorg_event;
         DROP TABLE IF EXISTS registry_meta;
         DROP TABLE IF EXISTS pool_legacy_snapshot;
@@ -283,7 +288,7 @@ fn migration_version_stamp_failure_rolls_back_entire_import() {
         conn.execute_batch(
             "CREATE TRIGGER fail_v14_stamp
              BEFORE INSERT ON schema_version
-             WHEN NEW.version = 14
+             WHEN NEW.version = 15
              BEGIN
                  SELECT RAISE(ABORT, 'forced schema stamp failure');
              END;",
@@ -341,7 +346,7 @@ fn migration_sparse_v13_with_unseeded_version_is_idempotent() {
     let version: i64 = conn
         .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 14);
+    assert_eq!(version, 15);
     let restored: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM pragma_table_info('pool_info') WHERE name IN ('dex_name','tvl_usd','derivation_version')",

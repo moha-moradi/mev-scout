@@ -1,6 +1,8 @@
 //! Multi-provider RPC client with per-endpoint rate limiting, weighted selection,
 //! and block-range sharding for load distribution across public/private RPC endpoints.
+use crate::pool::discovery::bloom::bloom_may_contain_creation_log;
 use crate::rpc::consts::{DEAD_PROVIDER_COOLDOWN_SECS, HTTP_TIMEOUT_SECS};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -10,11 +12,12 @@ use alloy::consensus::Transaction;
 use alloy::eips::BlockId;
 use alloy::eips::BlockNumberOrTag;
 use alloy::network::TransactionBuilder;
-use alloy::primitives::{Address, Bytes, B256, U256};
+use alloy::primitives::{Address, Bloom, Bytes, B256, U256};
 use alloy::providers::{Provider, RootProvider};
 use alloy::rpc::client::{BatchRequest, RpcClient as AlloyRpcClient, Waiter};
 use alloy::rpc::types::eth::TransactionRequest;
 use alloy::rpc::types::{Block, Filter, Log, Transaction as AlloyTx, TransactionReceipt};
+use anyhow::Context;
 use futures;
 use serde::Serialize;
 use serde_json::Value;
@@ -312,6 +315,39 @@ impl RpcClient {
     /// Number of configured providers. Used to validate mixed-provider scans.
     pub async fn provider_count(&self) -> usize {
         self.providers.lock().await.len()
+    }
+
+    /// Probe whether at least one live provider implements a JSON-RPC method.
+    ///
+    /// This is a capability check for backend selection, not a data read: a
+    /// `null` result means "method exists, no matching object", while a
+    /// `-32601`/method-not-found error means the backend is unavailable.
+    pub async fn supports_method(&self, method: &'static str, params: Value) -> bool {
+        let providers = self.providers.lock().await;
+        for provider in providers.iter() {
+            if !provider.is_available() {
+                continue;
+            }
+            let result: anyhow::Result<Value> = provider
+                .provider()
+                .client()
+                .request(method, params.clone())
+                .await
+                .map_err(|e| anyhow::anyhow!("{}", e));
+            match result {
+                Ok(_) => return true,
+                Err(error) => {
+                    let message = format!("{error:#}");
+                    if message.contains("-32601")
+                        || message.to_ascii_lowercase().contains("method not found")
+                    {
+                        return false;
+                    }
+                    // Transient/other errors: try the next provider if any.
+                }
+            }
+        }
+        false
     }
 
     /// Counters for this client, for the discovery benchmark harness.
@@ -1217,6 +1253,46 @@ impl RpcClient {
         Ok((block_data, txs))
     }
 
+    /// Full block plus its log bloom, used by the receipts fallback prefilter.
+    pub async fn get_block_with_bloom(
+        &self,
+        block_number: u64,
+    ) -> anyhow::Result<(BlockData, Vec<TxData>, Bloom)> {
+        let block: Block = self
+            .retry_call(
+                |provider| async move {
+                    let raw: Value = provider
+                        .client()
+                        .request(
+                            "eth_getBlockByNumber",
+                            (BlockNumberOrTag::Number(block_number), true),
+                        )
+                        .await
+                        .map_err(|e| anyhow::anyhow!("{}", e))?;
+                    if raw.is_null() {
+                        anyhow::bail!("block {} not found", block_number);
+                    }
+                    let mut raw = raw;
+                    Self::clean_block_transactions(&mut raw);
+                    serde_json::from_value::<Block>(raw).map_err(|e| anyhow::anyhow!("{}", e))
+                },
+                ProviderScope::Any,
+            )
+            .await?;
+        let txs: Vec<TxData> = block
+            .transactions
+            .as_transactions()
+            .map(|txs| {
+                txs.iter()
+                    .enumerate()
+                    .map(|(i, tx)| alloy_tx_to_tx_data(tx, i as u64))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let block_data = Self::block_to_data(&block);
+        Ok((block_data, txs, block.header.logs_bloom))
+    }
+
     /// Fetch the pending block (header + transactions) from the node's mempool.
     ///
     /// Calls `eth_getBlockByNumber("pending", true)` to retrieve all pending
@@ -1293,6 +1369,112 @@ impl RpcClient {
             .await?;
 
         Ok(receipts.iter().map(alloy_receipt_to_receipt_data).collect())
+    }
+
+    /// Fetch many transaction receipts in one JSON-RPC batch.
+    ///
+    /// Used when a node does not implement `eth_getBlockReceipts`: the block
+    /// still supplies the transaction hashes, and receipts are recovered from
+    /// the transaction hash list rather than one HTTP request per receipt.
+    pub async fn get_transaction_receipts_batch(
+        &self,
+        tx_hashes: &[B256],
+    ) -> anyhow::Result<Vec<ReceiptData>> {
+        if tx_hashes.is_empty() {
+            return Ok(Vec::new());
+        }
+        let hashes = tx_hashes.to_vec();
+        let metrics = self.metrics.clone();
+        self.retry_call(
+            move |provider| {
+                let hashes = hashes.clone();
+                let metrics = metrics.clone();
+                async move {
+                    let mut batch = BatchRequest::new(provider.client());
+                    let mut waiters = Vec::with_capacity(hashes.len());
+                    for hash in &hashes {
+                        let waiter: Waiter<Value> = batch
+                            .add_call("eth_getTransactionReceipt", &(hash,))
+                            .map_err(|e| anyhow::anyhow!("{}", e))?;
+                        waiters.push(waiter);
+                    }
+                    batch.send().await.map_err(|e| anyhow::anyhow!("{}", e))?;
+
+                    let mut receipts = Vec::with_capacity(waiters.len());
+                    for waiter in waiters {
+                        let raw: Value = waiter.await.map_err(|e| anyhow::anyhow!("{}", e))?;
+                        if raw.is_null() {
+                            anyhow::bail!("eth_getTransactionReceipt returned null");
+                        }
+                        metrics.add_bytes(raw.to_string().len());
+                        let receipt: TransactionReceipt =
+                            serde_json::from_value(raw).map_err(|e| anyhow::anyhow!("{}", e))?;
+                        receipts.push(receipt);
+                    }
+                    Ok(receipts
+                        .iter()
+                        .map(alloy_receipt_to_receipt_data)
+                        .collect::<Vec<_>>())
+                }
+            },
+            ProviderScope::Any,
+        )
+        .await
+    }
+
+    /// Receipt acquisition with a batched `eth_getTransactionReceipt` fallback.
+    ///
+    /// The primary `eth_getBlockReceipts` batch is attempted first. If it is
+    /// unavailable, blocks are fetched with full transactions and all receipts
+    /// for a block are recovered in one batch request.
+    pub async fn get_blocks_and_receipts_batch_for_many_with_fallback(
+        &self,
+        provider_idx: Option<usize>,
+        block_numbers: &[u64],
+    ) -> anyhow::Result<Vec<(BlockData, Vec<TxData>, Vec<ReceiptData>)>> {
+        let primary = match provider_idx {
+            Some(idx) => {
+                self.get_blocks_and_receipts_batch_for_many(idx, block_numbers)
+                    .await
+            }
+            None => self.get_blocks_and_receipts_batch(block_numbers).await,
+        };
+        match primary {
+            Ok(rows) => return Ok(rows),
+            Err(error) => tracing::warn!(
+                "eth_getBlockReceipts unavailable ({error:#}); falling back to batched \
+                 eth_getTransactionReceipt"
+            ),
+        }
+
+        let mut out = Vec::with_capacity(block_numbers.len());
+        for &block_number in block_numbers {
+            let (block_data, txs, bloom) = self.get_block_with_bloom(block_number).await?;
+            if !bloom_may_contain_creation_log(&bloom) {
+                // Conservative prefilter: no recognized creation-event topic
+                // is present, so no receipt can contain a pool-creation log.
+                out.push((block_data, txs, Vec::new()));
+                continue;
+            }
+            let hashes: Vec<B256> = txs.iter().map(|tx| tx.hash).collect();
+            let receipts = self.get_transaction_receipts_batch(&hashes).await?;
+            let by_hash: HashMap<B256, ReceiptData> = receipts
+                .into_iter()
+                .map(|receipt| (receipt.tx_hash, receipt))
+                .collect();
+            let mut ordered = Vec::with_capacity(txs.len());
+            for tx in &txs {
+                let receipt = by_hash.get(&tx.hash).with_context(|| {
+                    format!(
+                        "missing eth_getTransactionReceipt for {} in block {block_number}",
+                        tx.hash
+                    )
+                })?;
+                ordered.push(receipt.clone());
+            }
+            out.push((block_data, txs, ordered));
+        }
+        Ok(out)
     }
 
     /// Fetch block + receipts in a single JSON-RPC batch request.

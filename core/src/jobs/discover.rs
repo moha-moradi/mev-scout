@@ -1,14 +1,17 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use alloy::primitives::Address;
 use anyhow::Context;
 
-use crate::cache::{SqliteStore, TokenCache};
+use crate::cache::{ObservationContext, SqliteStore, TokenCache};
 use crate::config::validation;
 use crate::config::{ChainConfig, Config};
+use crate::pool::discovery::capability::{BackendCapabilities, ReceiptBackend};
 use crate::pool::discovery::remote as remote_src;
+use crate::pool::discovery::source::DiscoveryAdapter;
 use crate::pool::discovery::{
     DiscoveredPool, DiscoveryConfig, DiscoveryRuntimeOpts, ResolvedFactories,
 };
@@ -22,6 +25,14 @@ use super::rpc::init_rpc;
 
 const DISCOVERY_SCAN_TYPE: &str = "pool_discovery";
 const DISCOVERY_SUBJECT: &str = "*";
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Stage3WindowContext<'a> {
+    source: &'a str,
+    run_id: Option<&'a str>,
+    attempt_no: Option<i64>,
+    head_hash: Option<&'a str>,
+}
 
 #[derive(Debug, Clone)]
 pub struct DiscoverOpts {
@@ -44,6 +55,9 @@ pub struct DiscoverOpts {
     pub receipt_cache_blocks: bool,
     /// Mixed-provider receipts: trailing blocks routed to provider 0.
     pub receipt_recent_blocks: Option<u64>,
+    /// Allow the batched `eth_getTransactionReceipt` fallback when
+    /// `eth_getBlockReceipts` is unavailable.
+    pub receipt_tx_fallback: bool,
 }
 
 impl Default for DiscoverOpts {
@@ -65,6 +79,7 @@ impl Default for DiscoverOpts {
             receipt_batch_blocks: 4,
             receipt_cache_blocks: false,
             receipt_recent_blocks: None,
+            receipt_tx_fallback: true,
         }
     }
 }
@@ -94,6 +109,7 @@ impl DiscoverOpts {
             receipt_batch_blocks: d.receipt_batch_blocks,
             receipt_cache_blocks: d.receipt_cache_blocks,
             receipt_recent_blocks: d.receipt_recent_blocks,
+            receipt_tx_fallback: true,
         }
     }
 }
@@ -107,13 +123,33 @@ pub struct DiscoverOutcome {
     pub rpc_metrics: Option<crate::rpc::RpcMetricsSnapshot>,
 }
 
+/// Select the external adapter set for a discovery mode. Pure on-chain mode
+/// gets `none()`, so continuous discovery cannot block on an indexer even if a
+/// provider is slow or down.
+fn remote_registry_for_mode(source: &str, enrich: bool) -> remote_src::RemoteAdapterRegistry {
+    if enrich || matches!(source, "remote" | "hybrid") {
+        remote_src::RemoteAdapterRegistry::default()
+    } else {
+        remote_src::RemoteAdapterRegistry::none()
+    }
+}
+
 async fn fetch_remote(
     chain_name: ChainName,
     max_pools: Option<usize>,
     min_tvl: Option<f64>,
-) -> Vec<DiscoveredPool> {
+    adapters: &remote_src::RemoteAdapterRegistry,
+) -> crate::pool::discovery::source::SourceResult<DiscoveredPool> {
     let slug = chain_name.to_string();
-    remote_src::discover_via_remote(&slug, max_pools, min_tvl).await
+    let result = adapters.fetch(&slug, max_pools, min_tvl).await;
+    for error in &result.errors {
+        tracing::warn!(
+            source = %error.kind.as_str(),
+            "remote discovery adapter failed: {}",
+            error.message
+        );
+    }
+    result
 }
 
 /// Enrich missing TVL/volume/symbols on on-chain pools from remote entries.
@@ -188,22 +224,36 @@ fn cached_to_discovered(existing: PoolInfo) -> DiscoveredPool {
     .with_volume_usd_30d(existing.volume_usd_30d)
 }
 
+#[cfg(test)]
 fn persist_universe(cache: &SqliteStore, pools: &[DiscoveredPool]) -> usize {
     persist_universe_with_source(cache, pools, "discovery", "factory_scan", "onchain")
 }
 
-/// Remote/external observations are appended separately so explorer-sourced
-/// TVL and volume never inherit `onchain` authority from a merged row.
-fn persist_remote_observations(cache: &SqliteStore, pools: &[DiscoveredPool]) -> usize {
-    persist_universe_with_source(cache, pools, "remote", "remote_enrich", "external")
-}
-
+#[cfg(test)]
 fn persist_universe_with_source(
     cache: &SqliteStore,
     pools: &[DiscoveredPool],
     source: &str,
     method: &str,
     authority: &str,
+) -> usize {
+    persist_universe_with_source_context(
+        cache,
+        pools,
+        source,
+        method,
+        authority,
+        ObservationContext::default(),
+    )
+}
+
+fn persist_universe_with_source_context(
+    cache: &SqliteStore,
+    pools: &[DiscoveredPool],
+    source: &str,
+    method: &str,
+    authority: &str,
+    context: ObservationContext<'_>,
 ) -> usize {
     let mut persisted = 0usize;
     for p in pools {
@@ -213,18 +263,78 @@ fn persist_universe_with_source(
         if let Ok(Some(existing)) = cache.get_discovered_pool(&p.address) {
             merged.merge_from(&cached_to_discovered(existing));
         }
-        match cache.record_discovered_pool(
+        match cache.record_discovered_pool_with_context(
             &merged,
             source,
             method,
             authority,
             Some(merged.creation_block),
+            context,
         ) {
             Ok(()) => persisted += 1,
             Err(e) => tracing::warn!("Failed to cache pool {}: {e:#}", p.address),
         }
     }
     persisted
+}
+
+/// Best-effort run finalizer. If the job returns early or errors, the source
+/// run is still closed with its real outcome instead of being left `running`.
+struct SourceRunGuard<'a> {
+    cache: &'a SqliteStore,
+    run_id: &'a str,
+    source: &'a str,
+    metadata: String,
+    status: &'static str,
+}
+
+impl Drop for SourceRunGuard<'_> {
+    fn drop(&mut self) {
+        if let Err(error) =
+            self.cache
+                .finish_source_run(self.run_id, self.status, Some(&self.metadata))
+        {
+            tracing::warn!(
+                run_id = self.run_id,
+                source = self.source,
+                "failed to close source run: {error:#}"
+            );
+        }
+    }
+}
+
+fn register_discovery_sources(
+    cache: &SqliteStore,
+    scan_source: &str,
+    include_remote: bool,
+) -> anyhow::Result<()> {
+    let onchain_kind = if scan_source == "receipts" {
+        "onchain"
+    } else {
+        "onchain"
+    };
+    cache.register_source(
+        scan_source,
+        onchain_kind,
+        Some("local block/receipt log acquisition"),
+    )?;
+    if include_remote {
+        cache.register_source("remote", "external", Some("bootstrap TVL listing sources"))?;
+        cache.register_source(
+            "enrichment",
+            "enrichment",
+            Some("third-party metadata enrichment"),
+        )?;
+    }
+    Ok(())
+}
+
+fn new_run_id(chain_id: u64, source: &str) -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    format!("discover-{chain_id}-{source}-{nanos}")
 }
 
 async fn scan_onchain(
@@ -311,6 +421,7 @@ async fn scan_receipts(
             provider_idx: None,
             mixed_recent: opts.receipt_recent_blocks.map(|n| (n, 0, 1)),
             concurrency: opts.rpc_concurrency,
+            receipt_tx_fallback: opts.receipt_tx_fallback,
             on_window: Some(&tick),
         },
     )
@@ -319,32 +430,110 @@ async fn scan_receipts(
     Ok(result)
 }
 
+/// Gaps inside one scan window that were not reported as failed. Used as the
+/// successful-segment input for [`SqliteStore::finalize_scan_window`].
+fn successful_segments(from: u64, to: u64, failed: &[(u64, u64)]) -> Vec<(u64, u64)> {
+    let mut failed_sorted: Vec<(u64, u64)> = failed
+        .iter()
+        .copied()
+        .filter(|(f, t)| f <= t && *t >= from && *f <= to)
+        .map(|(f, t)| (f.max(from), t.min(to)))
+        .collect();
+    failed_sorted.sort_unstable();
+    let mut merged: Vec<(u64, u64)> = Vec::new();
+    for range in failed_sorted {
+        if let Some(last) = merged.last_mut() {
+            if range.0 <= last.1.saturating_add(1) {
+                last.1 = last.1.max(range.1);
+                continue;
+            }
+        }
+        merged.push(range);
+    }
+    let mut out = Vec::new();
+    let mut next = from;
+    for (failed_from, failed_to) in merged {
+        if failed_from > next {
+            out.push((next, failed_from.saturating_sub(1).min(to)));
+        }
+        next = next.max(failed_to.saturating_add(1));
+        if next > to {
+            return out;
+        }
+    }
+    if next <= to {
+        out.push((next, to));
+    }
+    out
+}
+
+fn finalize_receipt_scan_window(
+    cache: &SqliteStore,
+    chain_id: u64,
+    window_key: &str,
+    from_block: u64,
+    to_block: u64,
+    failed_windows: &[(u64, u64)],
+    input: &Stage3WindowContext<'_>,
+) -> anyhow::Result<crate::cache::WindowFinalizeOutcome> {
+    let error = if failed_windows.is_empty() {
+        None
+    } else {
+        Some(serde_json::to_string(failed_windows)?)
+    };
+    let coverage = if failed_windows.is_empty() {
+        "exhaustive"
+    } else {
+        "provider_limited"
+    };
+    let successful = successful_segments(from_block, to_block, failed_windows);
+    cache.finalize_scan_window(
+        window_key,
+        crate::cache::WindowFinalize {
+            chain_id,
+            source: input.source,
+            scan_type: DISCOVERY_SCAN_TYPE,
+            subject: DISCOVERY_SUBJECT,
+            request_kind: "block_range",
+            run_id: input.run_id,
+            attempt_no: input.attempt_no,
+            head_hash: input.head_hash,
+            coverage,
+            successful: &successful,
+            failed: failed_windows,
+            error: error.as_deref(),
+        },
+    )
+}
+
+/// Compatibility wrapper used by the in-module window tests. Production
+/// callers supply the Stage 3 context so attempts and cursors are attributed.
+#[cfg(test)]
 fn mark_receipt_scan_window(
     cache: &SqliteStore,
     window_key: &str,
     to_block: u64,
     failed_windows: &[(u64, u64)],
 ) -> anyhow::Result<()> {
-    if failed_windows.is_empty() {
-        cache.mark_window(
-            window_key,
-            "complete",
-            "exhaustive",
-            Some(to_block),
-            None,
-            None,
-        )
-    } else {
-        let message = serde_json::to_string(failed_windows)?;
-        cache.mark_window(
-            window_key,
-            "partial",
-            "provider_limited",
-            None,
-            None,
-            Some(&message),
-        )
-    }
+    let from_block = window_key
+        .rsplit(':')
+        .nth(1)
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(to_block);
+    let context = Stage3WindowContext {
+        source: "receipts",
+        ..Default::default()
+    };
+    finalize_receipt_scan_window(
+        cache,
+        43114,
+        window_key,
+        from_block,
+        to_block,
+        failed_windows,
+        &context,
+    )?;
+    Ok(())
 }
 
 pub async fn job_discover(
@@ -352,6 +541,7 @@ pub async fn job_discover(
     opts: &DiscoverOpts,
     progress: &dyn JobProgress,
 ) -> anyhow::Result<DiscoverOutcome> {
+    let mut opts = opts.clone();
     let (chain_name, chain_config) =
         validation::resolve_chain(config).context("failed to resolve chain configuration")?;
     validation::validate_chain_config_addresses(&chain_config)
@@ -368,7 +558,7 @@ pub async fn job_discover(
     );
     let is_remote_only = source == "remote";
     let is_hybrid = source == "hybrid";
-    let is_receipts = source == "receipts";
+    let mut is_receipts = source == "receipts";
     anyhow::ensure!(
         opts.receipt_batch_blocks > 0,
         "receipt_batch_blocks must be at least 1"
@@ -378,7 +568,8 @@ pub async fn job_discover(
         "rpc_concurrency must be at least 1"
     );
     let enrich = opts.enrich;
-    let should_fetch_remote = is_remote_only || is_hybrid || enrich;
+    let remote_adapters = remote_registry_for_mode(&source, enrich);
+    let should_fetch_remote = remote_adapters.any_enabled();
 
     let min_tvl_opt = opts.min_tvl.filter(|v| *v > 0.0);
     let max_pools_opt = opts.max_pools;
@@ -404,8 +595,139 @@ pub async fn job_discover(
     let (from, to) =
         resolve_scan_window(&rpc, config, &chain_config, chain_name, is_remote_only).await?;
 
+    if is_receipts {
+        let capabilities = BackendCapabilities::detect(&rpc, to).await;
+        match capabilities.receipt_backend() {
+            ReceiptBackend::BlockReceipts => {
+                opts.receipt_tx_fallback = false;
+                tracing::info!("receipt backend: eth_getBlockReceipts");
+            }
+            ReceiptBackend::TransactionReceiptFallback => {
+                opts.receipt_tx_fallback = true;
+                tracing::warn!(
+                    "eth_getBlockReceipts unsupported; using batched eth_getTransactionReceipt"
+                );
+            }
+            ReceiptBackend::GetLogs => {
+                is_receipts = false;
+                tracing::warn!(
+                    "receipt backends unsupported; falling back to the measured getLogs path"
+                );
+            }
+            ReceiptBackend::Unavailable => {
+                anyhow::bail!(
+                    "no local log acquisition backend is available \
+                     (eth_getBlockReceipts, eth_getTransactionReceipt and eth_getLogs all failed)"
+                );
+            }
+        }
+    }
+
     let cache_path = config.effective_db_path(&chain_name);
     let cache = SqliteStore::open_with_chain_id(&cache_path, chain_id)?;
+
+    let scan_source = if is_receipts { "receipts" } else { "getlogs" };
+    let head_hash = if is_remote_only {
+        None
+    } else {
+        match rpc.get_block_hash(to).await {
+            Ok(hash) => Some(hash),
+            Err(error) => {
+                tracing::warn!(
+                    block = to,
+                    "canonical head hash unavailable; continuing without reorg provenance: {error:#}"
+                );
+                None
+            }
+        }
+    };
+    let head_hash_text = head_hash.map(|hash| format!("{hash:?}"));
+    if let Some(hash_text) = head_hash_text.as_deref() {
+        let current_hash: alloy::primitives::B256 = hash_text
+            .parse()
+            .context("canonical head hash is not hex-encoded")?;
+        crate::pool::discovery::reorg::detect_and_invalidate(
+            &rpc,
+            &cache,
+            chain_id,
+            scan_source,
+            DISCOVERY_SCAN_TYPE,
+            DISCOVERY_SUBJECT,
+            "block_range",
+            to,
+            current_hash,
+        )
+        .await
+        .context("failed to check for a reorg before discovery")?;
+    }
+
+    register_discovery_sources(&cache, scan_source, should_fetch_remote)?;
+    let run_id = new_run_id(
+        chain_id,
+        if is_remote_only {
+            "remote"
+        } else {
+            scan_source
+        },
+    );
+    let primary_source = if is_remote_only {
+        "remote"
+    } else {
+        scan_source
+    };
+    let request_kind = if is_remote_only {
+        "snapshot"
+    } else {
+        "block_range"
+    };
+    cache.start_source_run(
+        &run_id,
+        chain_id,
+        primary_source,
+        request_kind,
+        (!is_remote_only).then_some(from),
+        (!is_remote_only).then_some(to),
+        None,
+        head_hash_text.as_deref(),
+    )?;
+    let run_metadata = serde_json::json!({
+        "source_mode": source,
+        "from_block": from,
+        "to_block": to,
+        "head_hash": head_hash_text,
+    })
+    .to_string();
+    let mut run_guard = SourceRunGuard {
+        cache: &cache,
+        run_id: &run_id,
+        source: primary_source,
+        metadata: run_metadata.clone(),
+        status: "failed",
+    };
+
+    let mut remote_run_id: Option<String> = None;
+    let mut remote_run_guard: Option<SourceRunGuard<'_>> = None;
+    if should_fetch_remote && !is_remote_only {
+        remote_run_id = Some(new_run_id(chain_id, "remote"));
+        let id = remote_run_id.as_deref().context("remote run id missing")?;
+        cache.start_source_run(
+            id,
+            chain_id,
+            "remote",
+            "snapshot",
+            None,
+            None,
+            None,
+            head_hash_text.as_deref(),
+        )?;
+        remote_run_guard = Some(SourceRunGuard {
+            cache: &cache,
+            run_id: id,
+            source: "remote",
+            metadata: run_metadata.clone(),
+            status: "failed",
+        });
+    }
 
     let mut token_cache = TokenCache::warm(chain_id);
     match TokenCache::load(&cache) {
@@ -436,8 +758,7 @@ pub async fn job_discover(
     let scan_ranges: Vec<(u64, u64)> = if is_remote_only {
         Vec::new()
     } else if incremental {
-        let scan_source = if is_receipts { "receipts" } else { "getlogs" };
-        let completed = cache.completed_scan_ranges(
+        let completed = cache.exhaustive_scan_ranges(
             chain_id,
             scan_source,
             DISCOVERY_SCAN_TYPE,
@@ -452,6 +773,10 @@ pub async fn job_discover(
                 skip_onchain_scan = true;
             } else {
                 progress.log("Incremental mode: on-chain range already covered. No scan needed.");
+                run_guard.status = "complete";
+                if let Some(guard) = remote_run_guard.as_mut() {
+                    guard.status = "complete";
+                }
                 return Ok(DiscoverOutcome {
                     pools_found: 0,
                     active_blocks: 0,
@@ -524,7 +849,6 @@ pub async fn job_discover(
         let mut pools = Vec::new();
         let mut active = std::collections::HashSet::new();
         for (range_from, range_to) in &scan_ranges {
-            let scan_source = if is_receipts { "receipts" } else { "getlogs" };
             let claim = cache.claim_window(
                 chain_id,
                 scan_source,
@@ -539,6 +863,13 @@ pub async fn job_discover(
                 }
                 cache.mark_window(&claim.window_key, "running", "unknown", None, None, None)?;
             }
+            let attempt_no = cache.begin_scan_attempt(&claim.window_key, Some(&run_id))?;
+            let context = Stage3WindowContext {
+                source: scan_source,
+                run_id: Some(&run_id),
+                attempt_no: Some(attempt_no),
+                head_hash: head_hash_text.as_deref(),
+            };
 
             if is_receipts {
                 let result = match scan_receipts(
@@ -548,19 +879,21 @@ pub async fn job_discover(
                     *range_to,
                     &disc_config,
                     progress,
-                    opts,
+                    &opts,
                 )
                 .await
                 {
                     Ok(result) => result,
                     Err(error) => {
-                        if let Err(mark_error) = cache.mark_window(
+                        let failed = [(*range_from, *range_to)];
+                        if let Err(mark_error) = finalize_receipt_scan_window(
+                            &cache,
+                            chain_id,
                             &claim.window_key,
-                            "failed",
-                            "unknown",
-                            None,
-                            None,
-                            Some("scan failed; see job log"),
+                            *range_from,
+                            *range_to,
+                            &failed,
+                            &context,
                         ) {
                             tracing::error!("failed to record failed scan window: {mark_error:#}");
                         }
@@ -573,17 +906,22 @@ pub async fn job_discover(
                     result.active_blocks.len(),
                     result.failed_windows.len()
                 ));
-                mark_receipt_scan_window(
+                let outcome = finalize_receipt_scan_window(
                     &cache,
+                    chain_id,
                     &claim.window_key,
+                    *range_from,
                     *range_to,
                     &result.failed_windows,
+                    &context,
                 )?;
-                if !result.failed_windows.is_empty() {
+                if !result.failed_windows.is_empty() || !outcome.cursor_advanced {
                     tracing::warn!(
-                        "Scan window {} remains partial: failed receipt ranges {:?}",
+                        "Scan window {} remains {}: failed receipt ranges {:?}; cursor_advanced={}",
                         claim.window_key,
-                        result.failed_windows
+                        outcome.state,
+                        result.failed_windows,
+                        outcome.cursor_advanced
                     );
                 }
                 pools.extend(result.pools);
@@ -601,27 +939,61 @@ pub async fn job_discover(
                 {
                     Ok(result) => result,
                     Err(error) => {
-                        if let Err(mark_error) = cache.mark_window(
+                        let failed = [(*range_from, *range_to)];
+                        let outcome = cache.finalize_scan_window(
                             &claim.window_key,
-                            "failed",
-                            "unknown",
-                            None,
-                            None,
-                            Some("scan failed; see job log"),
-                        ) {
+                            crate::cache::WindowFinalize {
+                                chain_id,
+                                source: scan_source,
+                                scan_type: DISCOVERY_SCAN_TYPE,
+                                subject: DISCOVERY_SUBJECT,
+                                request_kind: "block_range",
+                                run_id: Some(&run_id),
+                                attempt_no: Some(attempt_no),
+                                head_hash: head_hash_text.as_deref(),
+                                coverage: "unknown",
+                                successful: &[],
+                                failed: &failed,
+                                error: Some("scan failed; see job log"),
+                            },
+                        );
+                        if let Err(mark_error) = outcome {
                             tracing::error!("failed to record failed scan window: {mark_error:#}");
                         }
                         return Err(error);
                     }
                 };
-                cache.mark_window(
+                let successful = [(*range_from, *range_to)];
+                let outcome = cache.finalize_scan_window(
                     &claim.window_key,
-                    "complete",
-                    "exhaustive",
-                    Some(*range_to),
-                    None,
-                    None,
+                    crate::cache::WindowFinalize {
+                        chain_id,
+                        source: scan_source,
+                        scan_type: DISCOVERY_SCAN_TYPE,
+                        subject: DISCOVERY_SUBJECT,
+                        request_kind: "block_range",
+                        run_id: Some(&run_id),
+                        attempt_no: Some(attempt_no),
+                        head_hash: head_hash_text.as_deref(),
+                        coverage: "exhaustive",
+                        successful: &successful,
+                        failed: &[],
+                        error: None,
+                    },
                 )?;
+                anyhow::ensure!(
+                    outcome.state == "complete",
+                    "getLogs window {} was not verified complete ({})",
+                    claim.window_key,
+                    outcome.state
+                );
+                if !outcome.cursor_advanced {
+                    tracing::warn!(
+                        "Scan window {} is complete but per-source cursor did not advance; \
+                         a preceding exhaustive window is missing",
+                        claim.window_key
+                    );
+                }
                 pools.extend(found);
                 active.extend(blocks);
             }
@@ -632,7 +1004,22 @@ pub async fn job_discover(
     // Phases 2+3: remote sourcing + dedup/merge.
     let mut remote_pools: Vec<DiscoveredPool> = Vec::new();
     if should_fetch_remote {
-        remote_pools = fetch_remote(chain_name, Some(max_pools_opt), min_tvl_opt).await;
+        let remote_result = fetch_remote(
+            chain_name,
+            Some(max_pools_opt),
+            min_tvl_opt,
+            &remote_adapters,
+        )
+        .await;
+        if let Some(guard) = remote_run_guard.as_mut() {
+            guard.metadata = serde_json::json!({
+                "source_mode": source,
+                "coverage": remote_result.coverage.as_str(),
+                "errors": remote_result.errors,
+            })
+            .to_string();
+        }
+        remote_pools = remote_result.values;
         progress.log(&format!(
             "Remote pool sources: {} pool(s)",
             remote_pools.len()
@@ -640,7 +1027,19 @@ pub async fn job_discover(
         // Append source-attributed evidence before the vector is merged into
         // the on-chain universe (remote-only mode records it once as primary).
         if !is_remote_only {
-            let _ = persist_remote_observations(&cache, &remote_pools);
+            let context = ObservationContext {
+                run_id: remote_run_id.as_deref(),
+                block_hash: head_hash_text.as_deref(),
+                ..Default::default()
+            };
+            let _ = persist_universe_with_source_context(
+                &cache,
+                &remote_pools,
+                "remote",
+                "remote_enrich",
+                "external",
+                context,
+            );
         }
     }
 
@@ -733,11 +1132,34 @@ pub async fn job_discover(
 
     // Persist the authoritative universe, then append external evidence with
     // its own (lower) authority. Both paths go through the inventory writer.
-    let persisted = if is_remote_only {
-        persist_universe_with_source(&cache, &pools, "remote", "remote_scan", "external")
-    } else {
-        persist_universe(&cache, &pools)
+    let observation_context = ObservationContext {
+        run_id: Some(&run_id),
+        block_hash: head_hash_text.as_deref(),
+        ..Default::default()
     };
+    let persisted = if is_remote_only {
+        persist_universe_with_source_context(
+            &cache,
+            &pools,
+            "remote",
+            "remote_scan",
+            "external",
+            observation_context,
+        )
+    } else {
+        persist_universe_with_source_context(
+            &cache,
+            &pools,
+            "discovery",
+            "factory_scan",
+            "onchain",
+            observation_context,
+        )
+    };
+    run_guard.status = "complete";
+    if let Some(guard) = remote_run_guard.as_mut() {
+        guard.status = "complete";
+    }
     if persisted > 0 {
         progress.log(&format!("Cached {persisted} pool(s) to {cache_path}"));
     }
@@ -861,6 +1283,17 @@ mod tests {
     use super::*;
     use crate::dex_type::DexType;
     use alloy::primitives::address;
+
+    #[test]
+    fn onchain_discovery_selects_no_external_adapters() {
+        let continuous = remote_registry_for_mode("onchain", false);
+        assert_eq!(continuous, remote_src::RemoteAdapterRegistry::none());
+        assert!(!continuous.any_enabled());
+
+        assert!(remote_registry_for_mode("hybrid", false).any_enabled());
+        assert!(remote_registry_for_mode("remote", false).any_enabled());
+        assert!(remote_registry_for_mode("onchain", true).any_enabled());
+    }
 
     #[test]
     fn uncovered_ranges_use_only_contiguous_completed_windows() {

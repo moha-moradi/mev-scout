@@ -972,6 +972,7 @@ async fn run_poll_receipts(
                 provider_idx: Some(0),
                 mixed_recent: None,
                 concurrency: 1,
+                receipt_tx_fallback: false,
                 on_window: None,
             },
         )

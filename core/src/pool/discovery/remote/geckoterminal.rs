@@ -73,23 +73,22 @@ impl GeckoTerminalClient {
             );
 
             let resp = fetch_with_retry(&self.client, "GeckoTerminal", &url).await?;
+            // Pagination is driven by the raw page, never by the post-filter
+            // batch: a page of sub-threshold pools must not end discovery.
+            let raw_count = resp
+                .get("data")
+                .and_then(|v| v.as_array())
+                .map(Vec::len)
+                .unwrap_or(0);
             let batch = parse_geckoterminal_response(&resp, min_tvl)?;
 
-            let empty = batch.is_empty();
             pools.extend(batch);
             if pools.len() >= limit {
                 pools.truncate(limit);
                 break;
             }
-            if empty {
+            if raw_count == 0 || raw_count < 20 {
                 break;
-            }
-
-            // GeckoTerminal paginates 20 per page; stop if we got less than page size
-            if let Some(data) = resp.get("data").and_then(|v| v.as_array()) {
-                if data.len() < 20 {
-                    break;
-                }
             }
 
             page += 1;
@@ -140,22 +139,20 @@ impl GeckoTerminalClient {
             );
 
             let resp = fetch_with_retry(&self.client, "GeckoTerminal", &url).await?;
+            let raw_count = resp
+                .get("data")
+                .and_then(|v| v.as_array())
+                .map(Vec::len)
+                .unwrap_or(0);
             let batch = parse_gecko_response_inner(&resp, min_tvl, Some(dex))?;
 
-            let empty = batch.is_empty();
             pools.extend(batch);
             if pools.len() >= limit {
                 pools.truncate(limit);
                 break;
             }
-            if empty {
+            if raw_count == 0 || raw_count < 20 {
                 break;
-            }
-
-            if let Some(data) = resp.get("data").and_then(|v| v.as_array()) {
-                if data.len() < 20 {
-                    break;
-                }
             }
 
             page += 1;
@@ -760,5 +757,58 @@ mod tests {
         let dexes = client.fetch_network_dexes("polygon").await.unwrap();
         assert_eq!(dexes.len(), 2);
         assert!(dexes.contains(&"polygon_pos_quickswap".to_string()));
+    }
+
+    #[tokio::test]
+    async fn low_tvl_first_page_does_not_end_pagination() {
+        let mock_server = wiremock::MockServer::start().await;
+        let mk_pool = |addr: &str, tvl: i64| {
+            serde_json::json!({
+                "id": format!("polygon_pos_{addr}"),
+                "attributes": {
+                    "address": addr,
+                    "reserve_in_usd": tvl.to_string()
+                },
+                "relationships": {
+                    "base_token": {"data": {"id": "polygon_pos_0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},
+                    "quote_token": {"data": {"id": "polygon_pos_0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}
+                }
+            })
+        };
+        let low_page: Vec<_> = (1..=20)
+            .map(|i| mk_pool(&format!("0x{i:040x}"), 1))
+            .collect();
+        // 20 raw rows on page 1 must trigger another request even though every
+        // row is filtered out by min_tvl. The qualifying pool lives on page 2.
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::query_param("page", "1"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "data": low_page, "included": [] })),
+            )
+            .mount(&mock_server)
+            .await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::query_param("page", "2"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "data": [mk_pool("0x1111111111111111111111111111111111111111", 5000)],
+                    "included": []
+                })),
+            )
+            .mount(&mock_server)
+            .await;
+
+        let client = GeckoTerminalClient::with_base(mock_server.uri());
+        let pools = client
+            .fetch_top_pools("polygon", Some(10), Some(1000.0))
+            .await
+            .unwrap();
+        assert_eq!(
+            pools.len(),
+            1,
+            "page 2 must be consulted after a filtered-empty page"
+        );
+        assert_eq!(pools[0].tvl_usd, Some(5000.0));
     }
 }

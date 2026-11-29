@@ -29,6 +29,12 @@ use crate::pool::state::pool_types::{is_fee_on_transfer_token, is_rebase_token};
 use crate::pool::state::PoolInfo;
 use crate::rpc::RpcClient;
 
+pub mod bloom;
+pub mod capability;
+pub mod factory_enumeration;
+pub mod reorg;
+pub mod source;
+
 /// One DEX activity hit keyed by pool address — shared across per-DEX scanners.
 #[derive(Clone, Copy)]
 pub(crate) struct PoolHit {
@@ -1864,6 +1870,9 @@ pub struct ReceiptScanOptions<'a> {
     pub mixed_recent: Option<(u64, usize, usize)>,
     /// Maximum number of block windows fetched concurrently.
     pub concurrency: usize,
+    /// When true, fall back to batched `eth_getTransactionReceipt` if the
+    /// `eth_getBlockReceipts` batch is unavailable on this node.
+    pub receipt_tx_fallback: bool,
     /// Called once per block window, before the RPC request.
     pub on_window: Option<&'a (dyn Fn() -> bool + Send + Sync)>,
 }
@@ -1928,12 +1937,20 @@ pub async fn discover_pools_from_receipts(
                             }
                         })
                     });
-                    let bundles = match provider_idx {
-                        Some(idx) => {
-                            rpc.get_blocks_and_receipts_batch_for_many(idx, &blocks)
-                                .await
+                    let bundles = if opts.receipt_tx_fallback {
+                        rpc.get_blocks_and_receipts_batch_for_many_with_fallback(
+                            provider_idx,
+                            &blocks,
+                        )
+                        .await
+                    } else {
+                        match provider_idx {
+                            Some(idx) => {
+                                rpc.get_blocks_and_receipts_batch_for_many(idx, &blocks)
+                                    .await
+                            }
+                            None => rpc.get_blocks_and_receipts_batch(&blocks).await,
                         }
-                        None => rpc.get_blocks_and_receipts_batch(&blocks).await,
                     };
 
                     let bundles = match bundles {

@@ -160,8 +160,104 @@ pub(super) fn create_schema(conn: &Connection) -> anyhow::Result<()> {
         SELECT * FROM pool_info_legacy_complete;
         ",
     )?;
+    create_stage3_schema(conn)?;
     create_read_only_triggers(conn)?;
     Ok(())
+}
+
+/// Stage 3 adds source/run provenance and segmented scan bookkeeping. These
+/// tables are additive: no v14 table is rebuilt, so opening an older v14 file
+/// can never lose inventory rows.
+pub(super) fn create_stage3_schema(conn: &Connection) -> anyhow::Result<()> {
+    conn.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS discovery_source (
+            source      TEXT PRIMARY KEY,
+            kind        TEXT NOT NULL,
+            description TEXT,
+            created_at  TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS source_run (
+            run_id        TEXT PRIMARY KEY,
+            chain_id      INTEGER NOT NULL,
+            source        TEXT NOT NULL REFERENCES discovery_source(source),
+            request_kind  TEXT NOT NULL DEFAULT 'block_range',
+            from_block    INTEGER,
+            to_block      INTEGER,
+            cursor_key    TEXT,
+            snapshot_hash TEXT,
+            started_at    TEXT NOT NULL,
+            finished_at   TEXT,
+            status        TEXT NOT NULL DEFAULT 'running',
+            metadata_json TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_source_run_chain
+            ON source_run(chain_id, source, started_at);
+
+        CREATE TABLE IF NOT EXISTS scan_attempt (
+            id            INTEGER PRIMARY KEY AUTOINCREMENT,
+            window_key    TEXT NOT NULL REFERENCES scan_window(window_key),
+            run_id        TEXT REFERENCES source_run(run_id),
+            attempt_no    INTEGER NOT NULL,
+            state         TEXT NOT NULL,
+            coverage      TEXT NOT NULL,
+            started_at    TEXT NOT NULL,
+            finished_at   TEXT,
+            error         TEXT,
+            metrics_json  TEXT,
+            UNIQUE(window_key, attempt_no)
+        );
+
+        CREATE TABLE IF NOT EXISTS scan_segment (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            window_key  TEXT NOT NULL REFERENCES scan_window(window_key),
+            run_id      TEXT REFERENCES source_run(run_id),
+            from_block  INTEGER NOT NULL,
+            to_block    INTEGER NOT NULL,
+            state       TEXT NOT NULL,
+            coverage    TEXT NOT NULL,
+            head_hash   TEXT,
+            error       TEXT,
+            observed_at TEXT NOT NULL,
+            UNIQUE(window_key, from_block, to_block)
+        );
+        CREATE INDEX IF NOT EXISTS idx_scan_segment_window
+            ON scan_segment(window_key, from_block);
+
+        CREATE TABLE IF NOT EXISTS scan_cursor (
+            chain_id     INTEGER NOT NULL,
+            source       TEXT NOT NULL,
+            scan_type    TEXT NOT NULL,
+            subject      TEXT NOT NULL,
+            request_kind TEXT NOT NULL DEFAULT 'block_range',
+            cursor_block INTEGER,
+            cursor_key   TEXT,
+            head_hash    TEXT,
+            updated_at   TEXT NOT NULL,
+            PRIMARY KEY (chain_id, source, scan_type, subject, request_kind)
+        );
+        ",
+    )?;
+    Ok(())
+}
+
+/// Additive v14 -> v15 upgrade. Kept in one short write transaction; an
+/// interruption leaves the v14 database readable and re-opening retries it.
+pub(super) fn migrate_v14_to_v15(conn: &Connection) -> anyhow::Result<()> {
+    conn.execute_batch("BEGIN IMMEDIATE;")?;
+    let result = (|| -> anyhow::Result<()> {
+        create_stage3_schema(conn)?;
+        conn.execute_batch(
+            "DELETE FROM schema_version;
+             INSERT INTO schema_version(version) VALUES (15);",
+        )?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = conn.execute_batch("ROLLBACK;");
+    }
+    result
 }
 
 fn create_read_only_triggers(conn: &Connection) -> anyhow::Result<()> {
@@ -361,7 +457,7 @@ pub(super) fn migrate_v13_to_v14(conn: &Connection, chain_id: u64) -> anyhow::Re
 
         conn.execute_batch(
             "DELETE FROM schema_version;
-             INSERT INTO schema_version(version) VALUES (14);",
+             INSERT INTO schema_version(version) VALUES (15);",
         )?;
         conn.execute_batch("COMMIT;")?;
         Ok(())
