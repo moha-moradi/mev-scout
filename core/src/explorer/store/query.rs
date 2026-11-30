@@ -473,6 +473,7 @@ impl ExplorerStore {
                 strategy,
                 pool_a: parse_addr(&pool_a)?,
                 pool_b: parse_addr(&pool_b)?,
+                pool_keys: None,
                 token_in: parse_addr(&token_in)?,
                 token_out: parse_addr(&token_out)?,
                 input_amount: match &input_amount {

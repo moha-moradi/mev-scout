@@ -146,6 +146,18 @@ pub struct DiscoverConfig {
     /// Post-discovery health check filtering drained pools (default: true).
     #[serde(default = "default_true")]
     pub health_check: bool,
+    /// Validate persisted pools and emit scoped quote probes (default: true).
+    #[serde(default = "default_true")]
+    pub validate_onchain: bool,
+    /// Skip acquisition and revalidate the existing Master Inventory.
+    #[serde(default)]
+    pub validate_only: bool,
+    /// Raw token amount used for scoped quote probes (default: 1,000,000).
+    #[serde(default = "default_quote_probe_amount")]
+    pub quote_probe_amount: u64,
+    /// Maximum quote-probe lag in blocks; zero requires the discovery head.
+    #[serde(default)]
+    pub quote_max_lag_blocks: u64,
     /// Minimum USD TVL for explorer-style ranking (default: 25000).
     /// Applied when remote/hybrid sourcing is active; ignored for pure onchain.
     #[serde(default = "default_discover_min_tvl")]
@@ -191,6 +203,9 @@ pub struct DiscoverConfig {
     /// Fill missing market fields from DefiLlama yields (never creates pools).
     #[serde(default)]
     pub defillama_market: bool,
+    /// Calculate on-chain TVL when DefiLlama token prices are available.
+    #[serde(default)]
+    pub onchain_tvl: bool,
     /// Explicit official-API / subgraph adapters. Empty unless configured.
     #[serde(default)]
     pub remote_sources: Vec<RemoteSourceConfig>,
@@ -211,6 +226,36 @@ pub struct LiveConfig {
     /// `None` disables the age check (deadline expiry still applies).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_quote_age_ms: Option<u64>,
+    /// Maximum execution-ready pools loaded into Live; zero means unlimited.
+    #[serde(default)]
+    pub max_live_pools: usize,
+    /// Maximum arbitrage graph edges; zero means unlimited.
+    #[serde(default)]
+    pub max_graph_edges: usize,
+    /// Maximum hops explored by the multi-hop negative-cycle detector.
+    #[serde(default = "default_multihop_depth")]
+    pub max_multihop_depth: usize,
+    /// Maximum distinct multi-hop cycles emitted per detection pass.
+    #[serde(default = "default_negative_cycles")]
+    pub max_negative_cycles: usize,
+    /// Maximum ban-and-retry attempts for multi-hop cycle discovery.
+    #[serde(default = "default_cycle_attempts")]
+    pub max_cycle_attempts: usize,
+    /// Maximum directed multi-hop edges per token; zero means unlimited.
+    #[serde(default)]
+    pub max_multihop_edges_per_token: usize,
+    /// Maximum RPC attempts for one staged registry refresh; zero means unlimited.
+    #[serde(default)]
+    pub max_rpc_calls_per_refresh: usize,
+    /// Structural manager-memory guard in MiB; zero means unlimited.
+    #[serde(default)]
+    pub max_manager_memory_mb: usize,
+    /// Maximum time for one staged registry refresh before keeping the old generation.
+    #[serde(default = "default_registry_refresh_timeout_ms")]
+    pub registry_refresh_timeout_ms: u64,
+    /// Milliseconds between local incremental discovery ticks in Live.
+    #[serde(default = "default_discovery_cadence_ms")]
+    pub discovery_cadence_ms: u64,
     /// Reject any opportunity carrying a risk flag before ledger admission.
     #[serde(default)]
     pub require_risk_clear: bool,
@@ -455,6 +500,10 @@ fn default_rpc_batch_blocks() -> usize {
 fn default_discover_rpc_concurrency() -> usize {
     8
 }
+
+fn default_quote_probe_amount() -> u64 {
+    1_000_000
+}
 fn default_discover_min_tvl() -> f64 {
     25_000.0
 }
@@ -475,6 +524,26 @@ fn default_factory_enumeration_max_pairs() -> usize {
 }
 fn default_live_poll_ms() -> u64 {
     2000
+}
+
+fn default_registry_refresh_timeout_ms() -> u64 {
+    30_000
+}
+
+fn default_discovery_cadence_ms() -> u64 {
+    2000
+}
+
+fn default_multihop_depth() -> usize {
+    4
+}
+
+fn default_negative_cycles() -> usize {
+    16
+}
+
+fn default_cycle_attempts() -> usize {
+    64
 }
 fn default_explorer_confirmations() -> u64 {
     6
@@ -629,6 +698,10 @@ impl Default for DiscoverConfig {
             lookback_days: None,
             rpc_concurrency: default_discover_rpc_concurrency(),
             health_check: true,
+            validate_onchain: true,
+            validate_only: false,
+            quote_probe_amount: default_quote_probe_amount(),
+            quote_max_lag_blocks: 0,
             min_tvl: default_discover_min_tvl(),
             max_pools: default_discover_max_pools(),
             resolve_remote_metadata: true,
@@ -643,6 +716,7 @@ impl Default for DiscoverConfig {
             factory_enumeration_max_pairs: default_factory_enumeration_max_pairs(),
             dexscreener_enrich: false,
             defillama_market: false,
+            onchain_tvl: false,
             remote_sources: Vec::new(),
         }
     }
@@ -654,6 +728,16 @@ impl Default for LiveConfig {
             poll_interval_ms: default_live_poll_ms(),
             fot_quote: true,
             max_quote_age_ms: None,
+            max_live_pools: 0,
+            max_graph_edges: 0,
+            max_multihop_depth: default_multihop_depth(),
+            max_negative_cycles: default_negative_cycles(),
+            max_cycle_attempts: default_cycle_attempts(),
+            max_multihop_edges_per_token: 0,
+            max_rpc_calls_per_refresh: 0,
+            max_manager_memory_mb: 0,
+            registry_refresh_timeout_ms: default_registry_refresh_timeout_ms(),
+            discovery_cadence_ms: default_discovery_cadence_ms(),
             require_risk_clear: false,
             pending_backrun: false,
             pending_backrun_min_wei: None,

@@ -1,0 +1,398 @@
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::PathBuf;
+use std::time::Instant;
+
+use alloy::primitives::{Address, B256};
+use alloy::rpc::types::Filter;
+use anyhow::{anyhow, Context, Result};
+use mev_scout_core::cache::SqliteStore;
+use mev_scout_core::config::{validation, Config};
+use mev_scout_core::pool::discovery::capability::BackendCapabilities;
+use mev_scout_core::pool::discovery::{
+    decode_factory_creation_log, receipt_log_to_rpc_log, DiscoveryRuntimeOpts, ResolvedFactories,
+};
+use mev_scout_core::pool::identity::PoolKey;
+use mev_scout_core::pool::state::PoolInfo;
+use mev_scout_core::rpc::RpcClient;
+use mev_scout_core::types::ChainName;
+use serde::Serialize;
+
+#[derive(Debug, Serialize)]
+struct Capabilities {
+    block_receipts: bool,
+    transaction_receipts: bool,
+    get_logs: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct BackendResult {
+    backend: String,
+    status: String,
+    elapsed_ms: u128,
+    blocks: usize,
+    blocks_per_second: f64,
+    matched_creation_logs: usize,
+    canonical_pools: usize,
+    pools_per_second: f64,
+    rpc_attempts: u64,
+    response_bytes: u64,
+    retries: u64,
+    failed_windows: usize,
+    p50_latency_ms: u64,
+    p99_latency_ms: u64,
+    caveat: String,
+}
+
+#[derive(Debug, Serialize)]
+struct Report {
+    chain_id: u64,
+    from_block: u64,
+    to_block: u64,
+    capabilities: Capabilities,
+    backends: Vec<BackendResult>,
+    caveat: String,
+}
+
+struct Args {
+    rpc: String,
+    chain: ChainName,
+    from: u64,
+    to: u64,
+    batch: usize,
+    rps: f64,
+    config: Option<PathBuf>,
+    out: Option<PathBuf>,
+}
+
+fn parse_args() -> Result<Args> {
+    let mut rpc = None;
+    let mut chain = None;
+    let mut from = None;
+    let mut to = None;
+    let mut batch = 64usize;
+    let mut rps = 0.0f64;
+    let mut config = None;
+    let mut out = None;
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--rpc" => rpc = Some(args.next().context("--rpc needs a URL")?),
+            "--chain" => chain = Some(args.next().context("--chain needs a name")?.parse()?),
+            "--from" => from = Some(args.next().context("--from needs a block")?.parse()?),
+            "--to" => to = Some(args.next().context("--to needs a block")?.parse()?),
+            "--batch" => batch = args.next().context("--batch needs a count")?.parse()?,
+            "--rps" => rps = args.next().context("--rps needs a value")?.parse()?,
+            "--config" => {
+                config = Some(PathBuf::from(args.next().context("--config needs a path")?))
+            }
+            "--out" => out = Some(PathBuf::from(args.next().context("--out needs a path")?)),
+            "--help" | "-h" => {
+                println!("Usage: discovery_backend_bench --rpc <url> --chain <name> --from <n> --to <n> [--batch <n>] [--rps <n>] [--config <toml>] [--out <json>]");
+                std::process::exit(0);
+            }
+            other => return Err(anyhow!("unknown argument: {other}")),
+        }
+    }
+    let from = from.context("--from is required")?;
+    let to = to.context("--to is required")?;
+    anyhow::ensure!(from <= to, "from block must be <= to block");
+    anyhow::ensure!(batch > 0, "batch must be greater than zero");
+    Ok(Args {
+        rpc: rpc.context("--rpc is required")?,
+        chain: chain.context("--chain is required")?,
+        from,
+        to,
+        batch,
+        rps,
+        config,
+        out,
+    })
+}
+
+fn status_supported(name: &str, supported: bool) -> BackendResult {
+    BackendResult {
+        backend: name.to_string(),
+        status: if supported { "measured" } else { "unsupported" }.to_string(),
+        elapsed_ms: 0,
+        blocks: 0,
+        blocks_per_second: 0.0,
+        matched_creation_logs: 0,
+        canonical_pools: 0,
+        pools_per_second: 0.0,
+        rpc_attempts: 0,
+        response_bytes: 0,
+        retries: 0,
+        failed_windows: 0,
+        p50_latency_ms: 0,
+        p99_latency_ms: 0,
+        caveat: if supported {
+            "frozen range; no independent Ground Truth".to_string()
+        } else {
+            "runtime capability probe reported this backend unavailable".to_string()
+        },
+    }
+}
+
+fn finish(
+    mut result: BackendResult,
+    start: Instant,
+    before: mev_scout_core::rpc::RpcMetricsSnapshot,
+    after: mev_scout_core::rpc::RpcMetricsSnapshot,
+) -> BackendResult {
+    result.elapsed_ms = start.elapsed().as_millis();
+    let seconds = (result.elapsed_ms as f64 / 1000.0).max(0.001);
+    result.blocks_per_second = result.blocks as f64 / seconds;
+    result.pools_per_second = result.canonical_pools as f64 / seconds;
+    result.rpc_attempts = after.requests.saturating_sub(before.requests);
+    result.response_bytes = after.bytes.saturating_sub(before.bytes);
+    result.retries = after
+        .retryable_errors
+        .saturating_sub(before.retryable_errors);
+    result.p50_latency_ms = after.p50_ms;
+    result.p99_latency_ms = after.p99_ms;
+    result
+}
+
+fn absorb(
+    log: &alloy::rpc::types::Log,
+    config: &mev_scout_core::pool::discovery::DiscoveryConfig<'_>,
+    chain_id: u64,
+    pools: &mut BTreeSet<String>,
+    matched: &mut usize,
+) {
+    if let Some((_, pool)) = decode_factory_creation_log(log, config) {
+        *matched += 1;
+        let info: PoolInfo = pool.into();
+        pools.insert(PoolKey::from_pool_info(chain_id, &info).to_string());
+    }
+}
+
+async fn run(args: Args) -> Result<()> {
+    let mut config = match args.config {
+        Some(path) => Config::load(path.to_string_lossy().as_ref())?,
+        None => Config::default(),
+    };
+    config.chain = args.chain;
+    let (chain, chain_config) = validation::resolve_chain(&config)?;
+    let factories = ResolvedFactories::from_chain_config(&chain_config, chain);
+    let token_cache = mev_scout_core::cache::TokenCache::warm(chain.chain_id());
+    let cache = SqliteStore::open(":memory:")?;
+    let discovery = factories.discovery_config(DiscoveryRuntimeOpts {
+        batch_size: args.batch as u64,
+        factory_batch_size: args.batch as u64,
+        solidly_fee_bps: config.discover.solidly_fee_bps,
+        rpc_concurrency: config.discover.rpc_concurrency,
+        token_cache: Some(&token_cache),
+        pool_cache: Some(&cache),
+    });
+    let probe_rpc = RpcClient::from_urls(&[args.rpc.as_str()], chain.chain_id())?;
+    probe_rpc.with_provider_rps(&[args.rps]).await;
+    let capabilities = BackendCapabilities::detect(&probe_rpc, args.to).await;
+    let numbers: Vec<u64> = (args.from..=args.to).collect();
+    let mut results = Vec::new();
+
+    if capabilities.block_receipts {
+        let rpc = RpcClient::from_urls(&[args.rpc.as_str()], chain.chain_id())?;
+        rpc.with_provider_rps(&[args.rps]).await;
+        let start = Instant::now();
+        let before = rpc.metrics_snapshot();
+        let mut result = status_supported("eth_getBlockReceipts", true);
+        let mut pools = BTreeSet::new();
+        for chunk in numbers.chunks(args.batch) {
+            match rpc.get_blocks_and_receipts_batch(chunk).await {
+                Ok(bundles) => {
+                    result.blocks += bundles.len();
+                    for (block, _, receipts) in &bundles {
+                        for receipt in receipts {
+                            for (index, log) in receipt.logs.iter().enumerate() {
+                                let rpc_log = receipt_log_to_rpc_log(
+                                    log,
+                                    block.number,
+                                    receipt.tx_index,
+                                    log.log_index.unwrap_or(index as u64),
+                                );
+                                absorb(
+                                    &rpc_log,
+                                    &discovery,
+                                    chain.chain_id(),
+                                    &mut pools,
+                                    &mut result.matched_creation_logs,
+                                );
+                            }
+                        }
+                    }
+                }
+                Err(error) => {
+                    result.failed_windows += 1;
+                    result.caveat = format!("failed window: {error:#}");
+                }
+            }
+        }
+        result.canonical_pools = pools.len();
+        results.push(finish(result, start, before, rpc.metrics_snapshot()));
+    } else {
+        results.push(status_supported("eth_getBlockReceipts", false));
+    }
+
+    if capabilities.transaction_receipts {
+        let rpc = RpcClient::from_urls(&[args.rpc.as_str()], chain.chain_id())?;
+        rpc.with_provider_rps(&[args.rps]).await;
+        let start = Instant::now();
+        let before = rpc.metrics_snapshot();
+        let mut result = status_supported("eth_getTransactionReceipts", true);
+        let mut pools = BTreeSet::new();
+        for block in &numbers {
+            match rpc.get_block_with_bloom(*block).await {
+                Ok((block_data, txs, _)) => {
+                    result.blocks += 1;
+                    let hashes: Vec<B256> = txs.iter().map(|tx| tx.hash).collect();
+                    match rpc.get_transaction_receipts_batch(&hashes).await {
+                        Ok(receipts) => {
+                            for receipt in receipts {
+                                for (index, log) in receipt.logs.iter().enumerate() {
+                                    let rpc_log = receipt_log_to_rpc_log(
+                                        log,
+                                        block_data.number,
+                                        receipt.tx_index,
+                                        log.log_index.unwrap_or(index as u64),
+                                    );
+                                    absorb(
+                                        &rpc_log,
+                                        &discovery,
+                                        chain.chain_id(),
+                                        &mut pools,
+                                        &mut result.matched_creation_logs,
+                                    );
+                                }
+                            }
+                        }
+                        Err(error) => {
+                            result.failed_windows += 1;
+                            result.caveat = format!("failed block {block}: {error:#}");
+                        }
+                    }
+                }
+                Err(error) => {
+                    result.failed_windows += 1;
+                    result.caveat = format!("failed block {block}: {error:#}");
+                }
+            }
+        }
+        result.canonical_pools = pools.len();
+        results.push(finish(result, start, before, rpc.metrics_snapshot()));
+    } else {
+        results.push(status_supported("eth_getTransactionReceipts", false));
+    }
+
+    let factory_addresses: Vec<Address> = factories
+        .v2_factories
+        .iter()
+        .chain(factories.v3_factories.iter())
+        .chain(factories.curve_factories.iter())
+        .chain(factories.solidly_factories.iter())
+        .chain(factories.camelot_factories.iter())
+        .chain(factories.trader_joe_factories.iter())
+        .copied()
+        .collect();
+    if capabilities.get_logs && !factory_addresses.is_empty() {
+        let rpc = RpcClient::from_urls(&[args.rpc.as_str()], chain.chain_id())?;
+        rpc.with_provider_rps(&[args.rps]).await;
+        let start = Instant::now();
+        let before = rpc.metrics_snapshot();
+        let mut result = status_supported("eth_getLogs", true);
+        let mut pools = BTreeSet::new();
+        for chunk in numbers.chunks(args.batch) {
+            let from = chunk[0];
+            let to = *chunk.last().unwrap();
+            let filter = Filter::new()
+                .address(factory_addresses.clone())
+                .from_block(from)
+                .to_block(to);
+            match rpc.get_logs(&filter).await {
+                Ok(logs) => {
+                    result.blocks += chunk.len();
+                    for log in logs {
+                        absorb(
+                            &log,
+                            &discovery,
+                            chain.chain_id(),
+                            &mut pools,
+                            &mut result.matched_creation_logs,
+                        );
+                    }
+                }
+                Err(error) => {
+                    result.failed_windows += 1;
+                    result.caveat = format!("failed window {from}-{to}: {error:#}");
+                }
+            }
+        }
+        result.canonical_pools = pools.len();
+        results.push(finish(result, start, before, rpc.metrics_snapshot()));
+    } else {
+        let mut result = status_supported("eth_getLogs", false);
+        if factory_addresses.is_empty() {
+            result.caveat = "no configured factory addresses for getLogs filtering".to_string();
+        }
+        results.push(result);
+    }
+
+    let report = Report {
+        chain_id: chain.chain_id(),
+        from_block: args.from,
+        to_block: args.to,
+        capabilities: Capabilities {
+            block_receipts: capabilities.block_receipts,
+            transaction_receipts: capabilities.transaction_receipts,
+            get_logs: capabilities.get_logs,
+        },
+        backends: results,
+        caveat: "Counts are canonical decoded pools for configured factories. No independent Tier A/B reference set was supplied, so missed-event recall is not claimed.".to_string(),
+    };
+    let json = serde_json::to_string_pretty(&report)?;
+    if let Some(out) = args.out {
+        fs::write(out, format!("{json}\n"))?;
+    } else {
+        println!("{json}");
+    }
+    Ok(())
+}
+
+fn main() -> Result<()> {
+    let args = parse_args()?;
+    let runtime = tokio::runtime::Runtime::new()?;
+    runtime.block_on(run(args))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unsupported_is_not_zero_throughput() {
+        let result = status_supported("eth_getBlockReceipts", false);
+        assert_eq!(result.status, "unsupported");
+        assert_eq!(result.blocks, 0);
+        assert!(result.caveat.contains("unavailable"));
+    }
+
+    #[test]
+    fn finish_computes_rates_from_elapsed_time() {
+        let mut result = status_supported("eth_getLogs", true);
+        result.blocks = 100;
+        result.canonical_pools = 10;
+        let zero = mev_scout_core::rpc::RpcMetricsSnapshot {
+            requests: 0,
+            errors: 0,
+            retryable_errors: 0,
+            bytes: 0,
+            p50_ms: 0,
+            p95_ms: 0,
+            p99_ms: 0,
+        };
+        let result = finish(result, Instant::now(), zero.clone(), zero);
+        assert!(result.blocks_per_second > 0.0);
+        assert!(result.pools_per_second > 0.0);
+    }
+}

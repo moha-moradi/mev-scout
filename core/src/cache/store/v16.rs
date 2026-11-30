@@ -33,6 +33,13 @@ pub(super) fn create_schema(conn: &Connection) -> anyhow::Result<()> {
     ensure_status_revision_column(conn)?;
     conn.execute_batch(
         "
+        DROP VIEW IF EXISTS quoteable_pool_registry;
+        DROP VIEW IF EXISTS quoteable_pool_scope;
+        DROP VIEW IF EXISTS simulation_ready_pool_registry;
+        DROP VIEW IF EXISTS simulation_ready_pool_scope;
+        DROP VIEW IF EXISTS execution_ready_pool_registry;
+        DROP VIEW IF EXISTS execution_ready_pool_scope;
+
         CREATE TABLE IF NOT EXISTS observation_metric (
             observation_id INTEGER NOT NULL REFERENCES pool_observation(id) ON DELETE CASCADE,
             metric         TEXT NOT NULL,
@@ -102,31 +109,24 @@ pub(super) fn create_schema(conn: &Connection) -> anyhow::Result<()> {
         );
 
         CREATE VIEW IF NOT EXISTS quoteable_pool_scope AS
-        SELECT s.pool_key, s.validation_state, s.status_revision, s.updated_at
-        FROM pool_status s
+        SELECT q.probe_id, q.pool_key, q.scope, q.direction, q.amount_in, q.amount_out,
+               q.slippage_bps, q.block_number, q.block_hash,
+               s.validation_state, s.status_revision, s.updated_at, NULL AS admission_id
+        FROM pool_quote_probe q
+        JOIN pool_status s ON s.pool_key = q.pool_key
+        JOIN pool_capability qm
+          ON qm.pool_key = q.pool_key AND qm.scope = q.scope
+         AND qm.capability = 'quote_math' AND qm.state = 'verified'
+        JOIN pool_capability si
+          ON si.pool_key = q.pool_key AND si.scope = q.scope
+         AND si.capability = 'state_init' AND si.state = 'verified'
         WHERE s.validation_state = 'verified'
           AND s.quoteable = 1
-          AND EXISTS (
-              SELECT 1 FROM pool_capability c
-              WHERE c.pool_key = s.pool_key
-                AND c.capability = 'state_init'
-                AND c.state = 'verified'
-          )
-          AND EXISTS (
-              SELECT 1 FROM pool_capability c
-              WHERE c.pool_key = s.pool_key
-                AND c.capability = 'quote_math'
-                AND c.state = 'verified'
-          )
-          AND EXISTS (
-              SELECT 1 FROM pool_quote_probe q
-              WHERE q.pool_key = s.pool_key
-                AND q.state = 'fresh'
-                AND q.orphaned_at IS NULL
-          );
+          AND q.state = 'fresh'
+          AND q.orphaned_at IS NULL;
 
         CREATE VIEW IF NOT EXISTS quoteable_pool_registry AS
-        SELECT l.address, l.token0, l.token1, l.fee, l.dex_type, l.tick_spacing,
+        SELECT DISTINCT l.address, l.token0, l.token1, l.fee, l.dex_type, l.tick_spacing,
                l.creation_block, l.pool_id, l.factory, l.is_stable,
                l.underlying_tokens, l.balancer_pool_type, l.hook_address,
                l.bin_step, l.maturity_timestamp, l.dex_name, l.token0_symbol,
@@ -136,37 +136,27 @@ pub(super) fn create_schema(conn: &Connection) -> anyhow::Result<()> {
         JOIN quoteable_pool_scope q ON q.pool_key = l.pool_key;
 
         CREATE VIEW IF NOT EXISTS simulation_ready_pool_scope AS
-        SELECT s.pool_key, s.validation_state, s.status_revision, s.updated_at
-        FROM pool_status s
+        SELECT q.probe_id, q.pool_key, q.scope, q.direction, q.amount_in, q.amount_out,
+               q.slippage_bps, q.block_number, q.block_hash,
+               s.validation_state, s.status_revision, s.updated_at, NULL AS admission_id
+        FROM pool_quote_probe q
+        JOIN pool_status s ON s.pool_key = q.pool_key
+        JOIN pool_capability qm
+          ON qm.pool_key = q.pool_key AND qm.scope = q.scope
+         AND qm.capability = 'quote_math' AND qm.state = 'verified'
+        JOIN pool_capability si
+          ON si.pool_key = q.pool_key AND si.scope = q.scope
+         AND si.capability = 'state_init' AND si.state = 'verified'
+        JOIN pool_capability sr
+          ON sr.pool_key = q.pool_key AND sr.scope = q.scope
+         AND sr.capability = 'swap_replay' AND sr.state = 'verified'
         WHERE s.validation_state = 'verified'
           AND s.simulation_ready = 1
-          AND EXISTS (
-              SELECT 1 FROM pool_capability c
-              WHERE c.pool_key = s.pool_key
-                AND c.capability = 'state_init'
-                AND c.state = 'verified'
-          )
-          AND EXISTS (
-              SELECT 1 FROM pool_capability c
-              WHERE c.pool_key = s.pool_key
-                AND c.capability = 'quote_math'
-                AND c.state = 'verified'
-          )
-          AND EXISTS (
-              SELECT 1 FROM pool_capability c
-              WHERE c.pool_key = s.pool_key
-                AND c.capability = 'swap_replay'
-                AND c.state = 'verified'
-          )
-          AND EXISTS (
-              SELECT 1 FROM pool_quote_probe q
-              WHERE q.pool_key = s.pool_key
-                AND q.state = 'fresh'
-                AND q.orphaned_at IS NULL
-          );
+          AND q.state = 'fresh'
+          AND q.orphaned_at IS NULL;
 
         CREATE VIEW IF NOT EXISTS simulation_ready_pool_registry AS
-        SELECT l.address, l.token0, l.token1, l.fee, l.dex_type, l.tick_spacing,
+        SELECT DISTINCT l.address, l.token0, l.token1, l.fee, l.dex_type, l.tick_spacing,
                l.creation_block, l.pool_id, l.factory, l.is_stable,
                l.underlying_tokens, l.balancer_pool_type, l.hook_address,
                l.bin_step, l.maturity_timestamp, l.dex_name, l.token0_symbol,
@@ -174,6 +164,43 @@ pub(super) fn create_schema(conn: &Connection) -> anyhow::Result<()> {
                l.derivation_version, q.pool_key, q.status_revision
         FROM pool_legacy_snapshot l
         JOIN simulation_ready_pool_scope q ON q.pool_key = l.pool_key;
+
+        CREATE VIEW IF NOT EXISTS execution_ready_pool_scope AS
+        SELECT q.probe_id, q.pool_key, q.scope, q.direction, q.amount_in, q.amount_out,
+               q.slippage_bps, q.block_number, q.block_hash,
+               s.validation_state, s.status_revision, s.updated_at, a.id AS admission_id
+        FROM pool_quote_probe q
+        JOIN pool_status s ON s.pool_key = q.pool_key
+        JOIN pool_capability qm
+          ON qm.pool_key = q.pool_key AND qm.scope = q.scope
+         AND qm.capability = 'quote_math' AND qm.state = 'verified'
+        JOIN pool_capability si
+          ON si.pool_key = q.pool_key AND si.scope = q.scope
+         AND si.capability = 'state_init' AND si.state = 'verified'
+        JOIN pool_capability sr
+          ON sr.pool_key = q.pool_key AND sr.scope = q.scope
+         AND sr.capability = 'swap_replay' AND sr.state = 'verified'
+        JOIN pool_capability ex
+          ON ex.pool_key = q.pool_key AND ex.scope = q.scope
+         AND ex.capability = 'execution' AND ex.state = 'verified'
+        JOIN live_admission a
+          ON a.pool_key = q.pool_key AND a.scope = q.scope
+         AND a.quote_probe_id = q.probe_id AND a.current = 1
+         AND a.state = 'admitted' AND a.status_revision = s.status_revision
+        WHERE s.validation_state = 'verified'
+          AND s.execution_ready = 1
+          AND q.state = 'fresh'
+          AND q.orphaned_at IS NULL;
+
+        CREATE VIEW IF NOT EXISTS execution_ready_pool_registry AS
+        SELECT DISTINCT l.address, l.token0, l.token1, l.fee, l.dex_type, l.tick_spacing,
+               l.creation_block, l.pool_id, l.factory, l.is_stable,
+               l.underlying_tokens, l.balancer_pool_type, l.hook_address,
+               l.bin_step, l.maturity_timestamp, l.dex_name, l.token0_symbol,
+               l.token1_symbol, l.tvl_usd, l.volume_usd_24h, l.volume_usd_30d,
+               l.derivation_version, q.pool_key, q.status_revision
+        FROM pool_legacy_snapshot l
+        JOIN execution_ready_pool_scope q ON q.pool_key = l.pool_key;
         ",
     )?;
     create_read_only_triggers(conn)?;
@@ -186,6 +213,8 @@ fn create_read_only_triggers(conn: &Connection) -> anyhow::Result<()> {
         "quoteable_pool_registry",
         "simulation_ready_pool_scope",
         "simulation_ready_pool_registry",
+        "execution_ready_pool_scope",
+        "execution_ready_pool_registry",
     ] {
         for (op, suffix) in [
             ("INSERT", "insert"),

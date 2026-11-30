@@ -121,9 +121,8 @@ fn merge_cached_dex_names(
 /// maps and ingest degrades to transfer-pairing resolution (no skim).
 ///
 /// Rows inferred under an older rule set (`derivation_version` missing or
-/// stale) are re-derived from their own `dex_name`. A row that positively
-/// re-derives to a different family is repaired in place, so the stale
-/// metadata cannot poison skim eligibility again on the next load.
+/// stale) are re-derived from their own `dex_name` for this read-only projection.
+/// Persisted repair is deferred to the inventory writer.
 pub fn load_pool_registry(config: &Config, chain: &ChainName) -> PoolRegistry {
     let mut tokens = HashMap::new();
     let mut v2_like = HashSet::new();
@@ -133,7 +132,10 @@ pub fn load_pool_registry(config: &Config, chain: &ChainName) -> PoolRegistry {
     let mut health = RegistryHealth::default();
     // Bounded sample of rows whose skim-eligibility class would change.
     let mut stale: Vec<(Address, DexType, DexType)> = Vec::new();
-    match SqliteStore::open_with_chain_id(config.effective_db_path(chain), chain.chain_id()) {
+    match SqliteStore::open_read_only_with_chain_id(
+        config.effective_db_path(chain),
+        chain.chain_id(),
+    ) {
         Ok(cache) => {
             match cache.list_discovered_pools() {
                 Ok(pools) => {
@@ -158,18 +160,10 @@ pub fn load_pool_registry(config: &Config, chain: &ChainName) -> PoolRegistry {
                                             }
                                             p.dex_type = derived;
                                             p.derivation_version = Some(POOL_DERIVATION_VERSION);
-                                            match cache.put_discovered_pool_with_source(
-                                                &p,
-                                                "registry",
-                                                "rederive",
-                                                "enrichment",
-                                            ) {
-                                                Ok(()) => health.repaired += 1,
-                                                Err(e) => tracing::warn!(
-                                                    pool = %p.address,
-                                                    "failed to persist repaired pool derivation: {e}"
-                                                ),
-                                            }
+                                            tracing::debug!(
+                                                pool = %p.address,
+                                                "registry derivation repair deferred to inventory writer"
+                                            );
                                         }
                                         (false, true) => health.downgrades_refused += 1,
                                         _ => {}
@@ -430,7 +424,7 @@ mod tests {
     /// End-to-end self-heal on a synthetic copy of the historical stale row:
     /// the registry must repair the persisted row, not just filter it in RAM.
     #[test]
-    fn stale_row_is_repaired_and_stamped() {
+    fn stale_row_is_reclassified_in_memory_without_writes() {
         let dir = std::env::temp_dir().join(format!(
             "mev_scout_phase1_repair_{}_{}",
             std::process::id(),
@@ -452,7 +446,7 @@ mod tests {
             ..Default::default()
         };
         {
-            let store = SqliteStore::open(&db).unwrap();
+            let store = SqliteStore::open_with_chain_id(&db, 43114).unwrap();
             store.put_discovered_pool(&stale).unwrap();
             // A second row with the same generic name but a CL family must
             // NOT be downgraded — both families are skim-ineligible, and the
@@ -487,7 +481,7 @@ mod tests {
         config.output.db_path = db.to_string_lossy().into_owned();
         let registry = load_pool_registry(&config, &ChainName::Avalanche);
         assert_eq!(registry.health.stale_derivations, 3);
-        assert_eq!(registry.health.repaired, 1);
+        assert_eq!(registry.health.repaired, 0);
         assert_eq!(registry.health.downgrades_refused, 1);
         assert!(!registry.v2_like.contains(&stale.address));
         assert_eq!(
@@ -513,8 +507,8 @@ mod tests {
                 .get_discovered_pool(&stale.address)
                 .unwrap()
                 .expect("row must still exist after repair");
-            assert_eq!(repaired.dex_type, DexType::TraderJoeLB);
-            assert_eq!(repaired.derivation_version, Some(POOL_DERIVATION_VERSION));
+            assert_eq!(repaired.dex_type, DexType::UniswapV2);
+            assert_eq!(repaired.derivation_version, None);
 
             let generic_v3 = store
                 .get_discovered_pool(&Address::repeat_byte(0x8b))
@@ -529,11 +523,10 @@ mod tests {
                 .expect("CL row must still exist");
             assert_eq!(refused.dex_type, DexType::UniswapV3);
         }
-        // A second load trusts the repaired row; the harmless family drifts
-        // are re-counted but never rewritten. The refused downgrade persists.
+        // A second read-only load re-derives in memory again; no inventory write occurred.
         let second = load_pool_registry(&config, &ChainName::Avalanche);
         assert_eq!(second.health.repaired, 0);
-        assert_eq!(second.health.stale_derivations, 2);
+        assert_eq!(second.health.stale_derivations, 3);
         assert_eq!(second.health.downgrades_refused, 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -596,7 +589,7 @@ mod tests {
             ..Default::default()
         };
         {
-            let store = SqliteStore::open(&db).unwrap();
+            let store = SqliteStore::open_with_chain_id(&db, 43114).unwrap();
             store.put_discovered_pool(&named).unwrap();
             store.put_discovered_pool(&unnamed).unwrap();
         }

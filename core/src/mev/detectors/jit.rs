@@ -333,6 +333,7 @@ impl JitDetector {
             strategy: Strategy::Jit,
             pool_a: pool,
             pool_b: Address::ZERO,
+            pool_keys: None,
             token_in: pool_tokens.map(|(t0, _)| t0).unwrap_or(Address::ZERO),
             token_out: pool_tokens.map(|(_, t1)| t1).unwrap_or(Address::ZERO),
             input_amount: U256::from(mint.amount),

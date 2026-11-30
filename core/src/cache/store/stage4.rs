@@ -7,6 +7,7 @@
 
 use anyhow::Context;
 use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::HashSet;
 
 use crate::pool::identity::PoolKey;
 
@@ -106,7 +107,22 @@ pub struct Stage4Status {
     pub validation_state: String,
     pub quoteable: bool,
     pub simulation_ready: bool,
+    pub execution_ready: bool,
     pub status_revision: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct ReadinessScope {
+    pub pool_key: PoolKey,
+    pub probe_id: i64,
+    pub scope: String,
+    pub direction: String,
+    pub amount_in: String,
+    pub amount_out: String,
+    pub block_number: u64,
+    pub block_hash: Option<String>,
+    pub status_revision: u64,
+    pub admission_id: Option<i64>,
 }
 
 fn now_string() -> String {
@@ -133,7 +149,7 @@ fn bump_global_revision(conn: &Connection) -> anyhow::Result<u64> {
 fn status_of(conn: &Connection, key: &str) -> anyhow::Result<Option<Stage4Status>> {
     Ok(conn
         .query_row(
-            "SELECT validation_state, quoteable, simulation_ready, status_revision
+            "SELECT validation_state, quoteable, simulation_ready, execution_ready, status_revision
              FROM pool_status WHERE pool_key = ?1",
             params![key],
             |row| {
@@ -141,11 +157,61 @@ fn status_of(conn: &Connection, key: &str) -> anyhow::Result<Option<Stage4Status
                     validation_state: row.get(0)?,
                     quoteable: row.get::<_, i64>(1)? != 0,
                     simulation_ready: row.get::<_, i64>(2)? != 0,
-                    status_revision: row.get::<_, i64>(3)? as u64,
+                    execution_ready: row.get::<_, i64>(3)? != 0,
+                    status_revision: row.get::<_, i64>(4)? as u64,
                 })
             },
         )
         .optional()?)
+}
+
+fn capability_verified(
+    conn: &Connection,
+    key: &str,
+    capability: &str,
+    scope: &str,
+) -> anyhow::Result<bool> {
+    Ok(conn
+        .query_row(
+            "SELECT 1 FROM pool_capability
+             WHERE pool_key = ?1 AND capability = ?2 AND scope = ?3 AND state = 'verified'",
+            params![key, capability, scope],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
+fn fresh_probe_for_scope(conn: &Connection, key: &str, scope: &str) -> anyhow::Result<bool> {
+    Ok(conn
+        .query_row(
+            "SELECT 1 FROM pool_quote_probe
+             WHERE pool_key = ?1 AND scope = ?2 AND state = 'fresh' AND orphaned_at IS NULL",
+            params![key, scope],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
+fn scope_ready(conn: &Connection, key: &str, required: &[&str]) -> anyhow::Result<bool> {
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT scope FROM pool_capability
+         WHERE pool_key = ?1 AND capability = 'quote_math' AND state = 'verified'",
+    )?;
+    let scopes = stmt.query_map(params![key], |row| row.get::<_, String>(0))?;
+    for scope in scopes {
+        let scope = scope?;
+        let mut ready = fresh_probe_for_scope(conn, key, &scope)?;
+        for capability in required {
+            ready &= capability_verified(conn, key, capability, &scope)?;
+        }
+        if !ready {
+            continue;
+        }
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 fn capability_fingerprint(conn: &Connection, key: &str) -> anyhow::Result<String> {
@@ -310,30 +376,41 @@ impl super::SqliteStore {
     /// Persist a scoped quote probe. The probe is `valid` until freshness is
     /// refreshed against a canonical head; it never overwrites older evidence.
     pub fn record_quote_probe(&self, probe: &QuoteProbe) -> anyhow::Result<i64> {
+        let ids = self.record_quote_probes(std::slice::from_ref(probe))?;
+        Ok(ids[0])
+    }
+
+    pub fn record_quote_probes(&self, probes: &[QuoteProbe]) -> anyhow::Result<Vec<i64>> {
+        if probes.is_empty() {
+            return Ok(Vec::new());
+        }
         let conn = self.conn();
         conn.execute_batch("BEGIN IMMEDIATE;")?;
-        let result = (|| -> anyhow::Result<i64> {
+        let result = (|| -> anyhow::Result<Vec<i64>> {
             let observed_at = now_string();
-            conn.execute(
-                "INSERT INTO pool_quote_probe
-                 (pool_key, scope, direction, amount_in, amount_out, slippage_bps,
-                  block_number, block_hash, state, capability, observed_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'valid', ?9, ?10)",
-                params![
-                    probe.pool_key.to_string(),
-                    probe.scope,
-                    probe.direction,
-                    probe.amount_in,
-                    probe.amount_out,
-                    probe.slippage_bps as i64,
-                    probe.block_number as i64,
-                    probe.block_hash,
-                    probe.capability,
-                    observed_at,
-                ],
-            )?;
-            let id = conn.last_insert_rowid();
-            Ok(id)
+            let mut ids = Vec::with_capacity(probes.len());
+            for probe in probes {
+                conn.execute(
+                    "INSERT INTO pool_quote_probe
+                     (pool_key, scope, direction, amount_in, amount_out, slippage_bps,
+                      block_number, block_hash, state, capability, observed_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'valid', ?9, ?10)",
+                    params![
+                        probe.pool_key.to_string(),
+                        probe.scope,
+                        probe.direction,
+                        probe.amount_in,
+                        probe.amount_out,
+                        probe.slippage_bps as i64,
+                        probe.block_number as i64,
+                        probe.block_hash,
+                        probe.capability,
+                        observed_at,
+                    ],
+                )?;
+                ids.push(conn.last_insert_rowid());
+            }
+            Ok(ids)
         })();
         if result.is_err() {
             let _ = conn.execute_batch("ROLLBACK;");
@@ -341,9 +418,9 @@ impl super::SqliteStore {
             conn.execute_batch("COMMIT;")?;
         }
         drop(conn);
-        let probe_id = result?;
+        let ids = result?;
         self.recompute_all_readiness()?;
-        Ok(probe_id)
+        Ok(ids)
     }
 
     /// Mark quote probes fresh/stale against a canonical head and recompute
@@ -419,29 +496,15 @@ impl super::SqliteStore {
                 anyhow::bail!("pool_key {key} has no inventory status");
             };
             let verified = before.validation_state == "verified";
-            let has = |capability: &str| -> anyhow::Result<bool> {
-                Ok(conn
-                    .query_row(
-                        "SELECT 1 FROM pool_capability
-                     WHERE pool_key = ?1 AND capability = ?2 AND state = 'verified'",
-                        params![key, capability],
-                        |_| Ok(()),
-                    )
-                    .optional()?
-                    .is_some())
-            };
-            let fresh_probe = conn
-                .query_row(
-                    "SELECT 1 FROM pool_quote_probe
-                     WHERE pool_key = ?1 AND state = 'fresh' AND orphaned_at IS NULL",
-                    params![key],
-                    |_| Ok(()),
-                )
-                .optional()?
-                .is_some();
-            let quoteable = verified && fresh_probe && has("state_init")? && has("quote_math")?;
-            let simulation_ready = quoteable && has("swap_replay")?;
-            if quoteable == before.quoteable && simulation_ready == before.simulation_ready {
+            let quoteable = verified && scope_ready(&conn, &key, &["state_init"])?;
+            let simulation_ready =
+                verified && scope_ready(&conn, &key, &["state_init", "swap_replay"])?;
+            let execution_ready =
+                verified && scope_ready(&conn, &key, &["state_init", "swap_replay", "execution"])?;
+            if quoteable == before.quoteable
+                && simulation_ready == before.simulation_ready
+                && execution_ready == before.execution_ready
+            {
                 return Ok(before);
             }
             let next = before.status_revision + 1;
@@ -449,13 +512,14 @@ impl super::SqliteStore {
             let global = bump_global_revision(&conn)?;
             conn.execute(
                 "UPDATE pool_status SET
-                   quoteable = ?2, simulation_ready = ?3, status_revision = ?4,
-                   registry_revision = ?5, updated_at = ?6
+                   quoteable = ?2, simulation_ready = ?3, execution_ready = ?4,
+                   status_revision = ?5, registry_revision = ?6, updated_at = ?7
                  WHERE pool_key = ?1",
                 params![
                     key,
                     quoteable as i64,
                     simulation_ready as i64,
+                    execution_ready as i64,
                     next as i64,
                     global as i64,
                     observed_at,
@@ -466,6 +530,7 @@ impl super::SqliteStore {
                 validation_state: before.validation_state,
                 quoteable,
                 simulation_ready,
+                execution_ready,
                 status_revision: next,
             })
         })();
@@ -567,19 +632,192 @@ impl super::SqliteStore {
         result
     }
 
+    pub fn admit_execution_scopes(&self, max_pools: usize) -> anyhow::Result<usize> {
+        let conn = self.conn();
+        conn.execute_batch("BEGIN IMMEDIATE;")?;
+        let result = (|| -> anyhow::Result<usize> {
+            let mut stmt = conn.prepare(
+                "SELECT q.probe_id, q.pool_key, q.scope, s.status_revision
+                 FROM pool_quote_probe q
+                 JOIN pool_status s ON s.pool_key = q.pool_key
+                 JOIN pool_capability qm
+                   ON qm.pool_key = q.pool_key AND qm.scope = q.scope
+                  AND qm.capability = 'quote_math' AND qm.state = 'verified'
+                 JOIN pool_capability si
+                   ON si.pool_key = q.pool_key AND si.scope = q.scope
+                  AND si.capability = 'state_init' AND si.state = 'verified'
+                 JOIN pool_capability sr
+                   ON sr.pool_key = q.pool_key AND sr.scope = q.scope
+                  AND sr.capability = 'swap_replay' AND sr.state = 'verified'
+                 JOIN pool_capability ex
+                   ON ex.pool_key = q.pool_key AND ex.scope = q.scope
+                  AND ex.capability = 'execution' AND ex.state = 'verified'
+                 WHERE s.validation_state = 'verified' AND s.execution_ready = 1
+                   AND q.state = 'fresh' AND q.orphaned_at IS NULL
+                 ORDER BY q.pool_key, q.probe_id",
+            )?;
+            let mut selected = Vec::new();
+            for row in stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, i64>(3)?,
+                ))
+            })? {
+                let candidate = row?;
+                if selected.iter().any(|(_, key, _, _)| *key == candidate.1) {
+                    continue;
+                }
+                selected.push(candidate);
+                if max_pools > 0 && selected.len() >= max_pools {
+                    break;
+                }
+            }
+            drop(stmt);
+            let selected_set: HashSet<(String, String, i64, i64)> = selected
+                .iter()
+                .map(|(probe, key, scope, revision)| {
+                    (key.clone(), scope.clone(), *probe, *revision)
+                })
+                .collect();
+            let mut current = Vec::new();
+            {
+                let mut stmt = conn.prepare(
+                    "SELECT id, pool_key, scope, status_revision, COALESCE(quote_probe_id, -1)
+                     FROM live_admission WHERE current = 1",
+                )?;
+                for row in stmt.query_map([], |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, i64>(3)?,
+                        row.get::<_, i64>(4)?,
+                    ))
+                })? {
+                    current.push(row?);
+                }
+            }
+            let now = now_string();
+            let mut changed = 0usize;
+            for (id, key, scope, revision, probe) in current {
+                if !selected_set.contains(&(key, scope, probe, revision)) {
+                    conn.execute(
+                        "UPDATE live_admission SET current = 0, state = 'suspended'
+                         WHERE id = ?1",
+                        params![id],
+                    )?;
+                    changed += 1;
+                }
+            }
+            for (probe, key, scope, revision) in selected {
+                let exists: bool = conn.query_row(
+                    "SELECT EXISTS(
+                        SELECT 1 FROM live_admission
+                        WHERE pool_key = ?1 AND scope = ?2 AND current = 1
+                          AND quote_probe_id = ?3 AND status_revision = ?4
+                    )",
+                    params![key, scope, probe, revision],
+                    |row| row.get(0),
+                )?;
+                if exists {
+                    continue;
+                }
+                conn.execute(
+                    "INSERT INTO live_admission
+                     (pool_key, scope, state, status_revision, quote_probe_id, current,
+                      reason, observed_at)
+                     VALUES (?1, ?2, 'admitted', ?3, ?4, 1, 'policy=live-v1', ?5)",
+                    params![key, scope, revision, probe, now],
+                )?;
+                changed += 1;
+            }
+            if changed > 0 {
+                bump_global_revision(&conn)?;
+            }
+            Ok(selected_set.len())
+        })();
+        if result.is_err() {
+            let _ = conn.execute_batch("ROLLBACK;");
+        } else {
+            conn.execute_batch("COMMIT;")?;
+        }
+        result
+    }
+
     pub fn quoteable_pool_keys(&self) -> anyhow::Result<Vec<String>> {
         let conn = self.conn();
         let mut stmt =
-            conn.prepare("SELECT pool_key FROM quoteable_pool_scope ORDER BY pool_key")?;
+            conn.prepare("SELECT DISTINCT pool_key FROM quoteable_pool_scope ORDER BY pool_key")?;
         let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
     pub fn simulation_ready_pool_keys(&self) -> anyhow::Result<Vec<String>> {
         let conn = self.conn();
-        let mut stmt =
-            conn.prepare("SELECT pool_key FROM simulation_ready_pool_scope ORDER BY pool_key")?;
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT pool_key FROM simulation_ready_pool_scope ORDER BY pool_key",
+        )?;
         let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn quoteable_scopes(&self) -> anyhow::Result<Vec<ReadinessScope>> {
+        self.readiness_scopes("quoteable_pool_scope")
+    }
+
+    pub fn simulation_ready_scopes(&self) -> anyhow::Result<Vec<ReadinessScope>> {
+        self.readiness_scopes("simulation_ready_pool_scope")
+    }
+
+    pub fn execution_ready_scopes(&self) -> anyhow::Result<Vec<ReadinessScope>> {
+        self.readiness_scopes("execution_ready_pool_scope")
+    }
+
+    pub fn execution_ready_pool_keys(&self) -> anyhow::Result<Vec<String>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT pool_key FROM execution_ready_pool_scope ORDER BY pool_key",
+        )?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    fn readiness_scopes(&self, view: &str) -> anyhow::Result<Vec<ReadinessScope>> {
+        let conn = self.conn();
+        let sql = format!(
+            "SELECT probe_id, pool_key, scope, direction, amount_in, amount_out,
+                    block_number, block_hash, status_revision, admission_id
+             FROM {view} ORDER BY pool_key, probe_id"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map([], |row| {
+            Ok(ReadinessScope {
+                probe_id: row.get(0)?,
+                pool_key: row
+                    .get::<_, String>(1)?
+                    .parse()
+                    .map_err(|error: anyhow::Error| {
+                        rusqlite::Error::FromSqlConversionFailure(
+                            1,
+                            rusqlite::types::Type::Text,
+                            Box::new(std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                error.to_string(),
+                            )),
+                        )
+                    })?,
+                scope: row.get(2)?,
+                direction: row.get(3)?,
+                amount_in: row.get(4)?,
+                amount_out: row.get(5)?,
+                block_number: row.get::<_, i64>(6)? as u64,
+                block_hash: row.get(7)?,
+                status_revision: row.get::<_, i64>(8)? as u64,
+                admission_id: row.get(9)?,
+            })
+        })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 

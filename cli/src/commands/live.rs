@@ -75,24 +75,19 @@ async fn bootstrap_tokens(config: &Config, cache: &SqliteStore, progress: &dyn J
     }
 }
 
-/// Run pool discovery when the cache is empty, so `live` is usable on a fresh
-/// clone with no explicit `discover` step.
+/// Run pool discovery before Live starts. A populated cache uses incremental
+/// coverage; it never suppresses discovery or registry refresh.
 async fn bootstrap_pools(config: &Config, cache: &SqliteStore, progress: &dyn JobProgress) {
-    // Only an *empty* cache triggers a rescan. A higher threshold would re-run
-    // a full discovery on every invocation whenever the user deliberately
-    // backfilled a narrow range, which is slower than the small pool set is
-    // worth.
-    if cache.pool_count().unwrap_or(0) > 0 {
-        return;
-    }
-
-    progress.log("Bootstrap: no pools cached, running pool discovery...");
-    // Same defaults as `discover` (hybrid + min_tvl) so a fresh `live` run
-    // seeds an explorer-like liquid universe. Override via `[discover].source`.
+    let populated = cache.pool_count().unwrap_or(0) > 0;
     let mut opts = DiscoverOpts::from_config(config);
+    opts.incremental = populated;
+    if populated {
+        progress.log("Bootstrap: refreshing pool discovery from existing coverage...");
+    } else {
+        progress.log("Bootstrap: no pools cached, running pool discovery...");
+    }
     // A fresh cache has nothing to resume from. The window is
     // `[discover].lookback_days` when set, otherwise the chain lookback.
-    opts.incremental = false;
 
     match job_discover(config, &opts, progress).await {
         Ok(outcome) => progress.log(&format!(

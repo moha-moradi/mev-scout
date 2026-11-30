@@ -5,9 +5,11 @@
 `eth_getLogs` is only for **on-chain discovery**: finding factory-creation or
 DEX-activity logs so we know which pool addresses exist and at which block.
 
-TVL and volume come from **GeckoTerminal + DexScreener over plain HTTPS**
-(`fetch_remote` → `apply_explorer_ranking`). Health checks use `eth_call` at
-`latest`. So:
+Reported TVL and volume come from **GeckoTerminal + DexScreener over plain HTTPS**
+(`fetch_remote` → `apply_explorer_ranking`). Optional `[discover].onchain_tvl`
+calculates TVL from validated on-chain balances plus DefiLlama token prices and
+stores price/timestamp provenance separately. Health probes report state without
+deleting Master rows. So:
 
 | Need | Path | RPC method |
 | --- | --- | --- |

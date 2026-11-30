@@ -1,5 +1,5 @@
 //! Stage 3 acceptance tests: segmented windows, per-source cursors, attempt
-//! provenance, and additive v14 -> v15 migration. All fixtures are temporary
+//! provenance, and additive v14 -> v16 migration. All fixtures are temporary
 //! SQLite files; no production cache is touched.
 
 use std::path::PathBuf;
@@ -98,7 +98,7 @@ fn schema_v15_adds_provenance_tables() {
     let version: i64 = conn
         .query_row("SELECT version FROM schema_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 15);
+    assert_eq!(version, 16);
     for table in [
         "discovery_source",
         "source_run",
@@ -555,7 +555,7 @@ fn v14_database_upgrades_without_losing_inventory_rows() {
     let version: i64 = conn
         .query_row("SELECT version FROM schema_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 15);
+    assert_eq!(version, 16);
     let tables: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM sqlite_master
@@ -572,6 +572,6 @@ fn v14_database_upgrades_without_losing_inventory_rows() {
             .get_discovered_pool(&address!("2222222222222222222222222222222222222222"))
             .unwrap()
             .is_some(),
-        "v15 migration must preserve existing inventory rows"
+        "v16 migration must preserve existing inventory rows"
     );
 }

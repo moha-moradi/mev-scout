@@ -443,6 +443,35 @@ impl From<DiscoveredPool> for PoolInfo {
     }
 }
 
+impl From<PoolInfo> for DiscoveredPool {
+    fn from(info: PoolInfo) -> Self {
+        Self {
+            address: info.address,
+            token0: info.token0,
+            token1: info.token1,
+            fee: info.fee,
+            tick_spacing: info.tick_spacing.map(|value| value as i32),
+            dex_type: info.dex_type,
+            creation_block: info.creation_block,
+            pool_id: info.pool_id,
+            factory: info.factory,
+            is_stable: info.is_stable,
+            balancer_pool_type: info.balancer_pool_type,
+            hook_address: info.hook_address,
+            bin_step: info.bin_step,
+            maturity_timestamp: info.maturity_timestamp,
+            underlying_tokens: info.underlying_tokens,
+            dex_name: info.dex_name.map(|name| name.to_string()),
+            token0_symbol: info.token0_symbol.map(|symbol| symbol.to_string()),
+            token1_symbol: info.token1_symbol.map(|symbol| symbol.to_string()),
+            tvl_usd: info.tvl_usd,
+            volume_usd_24h: info.volume_usd_24h,
+            volume_usd_30d: info.volume_usd_30d,
+            protocol_params: None,
+        }
+    }
+}
+
 /// Process a single DEX activity log, updating active_blocks and pool_hits.
 fn process_discovery_log(
     log: &alloy::rpc::types::Log,
@@ -964,7 +993,10 @@ mod v3;
 mod v4;
 pub mod validation;
 
-pub use validation::{quote_probe_from_state, validate_pool, ValidationOutcome};
+pub use validation::{
+    fetch_validated_state, onchain_tvl_metric, quote_probe_from_state, quote_probes_from_state,
+    validate_pool, validation_scope, ObservedCapability, ObservedMetric, ValidationOutcome,
+};
 
 pub use factories::{DiscoveryRuntimeOpts, ResolvedFactories};
 pub use protocol_names::{is_epoch_venue_factory, protocol_name_for_factory, resolve_dex_name};
@@ -1837,7 +1869,7 @@ pub fn persist_discovered_pools(
 
 /// Convert an internal cached `LogData` (as produced by `eth_getBlockReceipts`)
 /// into the alloy log shape the shared decoders consume.
-fn receipt_log_to_rpc_log(
+pub fn receipt_log_to_rpc_log(
     log: &crate::data::types::LogData,
     block_number: u64,
     tx_index: u64,

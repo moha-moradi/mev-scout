@@ -1,0 +1,20 @@
+{
+  "tier": "B",
+  "completeness": "official_registry_subset",
+  "pools": [
+    {
+      "chain_id": 42161,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x960ea3e3C7FB317332d990873d354E18d7645590",
+      "tvl_usd": 593398.4697582322,
+      "family": "curve"
+    },
+    {
+      "chain_id": 42161,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xA827a652Ead76c6B0b3D19dba05452E06e25c27e",
+      "tvl_usd": 2926.0921837617493,
+      "family": "curve"
+    }
+  ]
+}

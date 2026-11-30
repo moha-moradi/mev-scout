@@ -333,6 +333,35 @@ fn validate_live_gate(config: &Config) -> std::result::Result<(), ConfigError> {
             });
         }
     }
+    if live.registry_refresh_timeout_ms == 0 {
+        return Err(ConfigError::InvalidValue {
+            field: "live.registry_refresh_timeout_ms".into(),
+            message: "must be greater than zero".into(),
+        });
+    }
+    if live.discovery_cadence_ms == 0 {
+        return Err(ConfigError::InvalidValue {
+            field: "live.discovery_cadence_ms".into(),
+            message: "must be greater than zero".into(),
+        });
+    }
+    if !(2..=8).contains(&live.max_multihop_depth) {
+        return Err(ConfigError::InvalidValue {
+            field: "live.max_multihop_depth".into(),
+            message: "must be between 2 and 8".into(),
+        });
+    }
+    for (field, value) in [
+        ("live.max_negative_cycles", live.max_negative_cycles),
+        ("live.max_cycle_attempts", live.max_cycle_attempts),
+    ] {
+        if value == 0 {
+            return Err(ConfigError::InvalidValue {
+                field: field.into(),
+                message: "must be greater than zero".into(),
+            });
+        }
+    }
     if let Some(raw) = live.pending_backrun_min_wei.as_deref() {
         let wei = raw.parse::<u128>().map_err(|_| ConfigError::InvalidValue {
             field: "live.pending_backrun_min_wei".into(),

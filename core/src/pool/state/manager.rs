@@ -1,10 +1,11 @@
 use crate::chain::events::TRANSFER_TOPIC as ERC20_TRANSFER_TOPIC;
 use crate::data::ExecutedLog;
 use crate::pool::decoders;
+use crate::pool::identity::PoolKey;
 use crate::pool::math::consts::LIQUIDITY_CHANGE_THRESHOLD_DIVISOR;
 use crate::pool::state::apply::SWAP_TOPIC;
 use crate::pool::state::pool_types::{
-    is_fee_on_transfer_token, is_rebase_token, PoolState, UniswapV3PoolState,
+    is_fee_on_transfer_token, is_rebase_token, PoolState, RateCacheEntry, UniswapV3PoolState,
 };
 use crate::utils::u128_from_be_bytes;
 use alloy::primitives::Address;
@@ -66,10 +67,12 @@ impl<'a> ScanScope<'a> {
 /// An arbitrage pair is (pool A, pool B, token in).
 /// One arbitrage candidate: two pools sharing `shared_token` as the hop token
 /// (`pool_a < pool_b` by address).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ArbPair {
     pub pool_a: Address,
     pub pool_b: Address,
+    pub pool_a_key: Option<PoolKey>,
+    pub pool_b_key: Option<PoolKey>,
     pub shared_token: Address,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,6 +85,8 @@ pub struct TaxEstimate {
 #[derive(Debug)]
 pub struct PoolManager {
     pub(crate) pools: HashMap<Address, PoolState>,
+    pub(crate) key_index: HashMap<PoolKey, Address>,
+    pub(crate) chain_id: u64,
     /// token address -> list of pool addresses that trade this token
     pub(crate) token_index: HashMap<Address, Vec<Address>>,
     /// Cached arbitrage pairs (invalidated on add_pool). Shared via `Arc` so
@@ -106,6 +111,7 @@ pub struct PoolManager {
     pub(crate) known_set: HashSet<Address>,
     /// Maximum number of pools per token when computing arbitrage pairs.
     pub(crate) max_pairs_per_token: usize,
+    pub(crate) max_graph_edges: usize,
     /// Per-token overrides for max_pairs_per_token.
     /// Allows configuring different caps for high/medium/low-connectivity tokens.
     /// Key = token address, value = per-token max pairs limit.
@@ -152,6 +158,8 @@ impl PoolManager {
     pub fn new() -> Self {
         PoolManager {
             pools: HashMap::new(),
+            key_index: HashMap::new(),
+            chain_id: 0,
             token_index: HashMap::new(),
             pairs_cache: Mutex::new(None),
             dirty_pools: HashSet::new(),
@@ -161,6 +169,7 @@ impl PoolManager {
             balancer_vault: None,
             known_set: HashSet::new(),
             max_pairs_per_token: 50,
+            max_graph_edges: 0,
             token_max_pairs: HashMap::new(),
             concurrency_limit: 1,
             use_latest: false,
@@ -214,6 +223,7 @@ impl PoolManager {
         if let Some(fot) = log.fot_before {
             self.dynamic_fot = fot;
         }
+        self.rebuild_key_index();
         *self.pairs_cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
@@ -243,6 +253,11 @@ impl PoolManager {
     /// Set the maximum number of pool pairs per token for arbitrage pair computation.
     pub fn set_max_pairs_per_token(&mut self, max: usize) {
         self.max_pairs_per_token = max;
+    }
+
+    pub fn set_max_graph_edges(&mut self, max: usize) {
+        self.max_graph_edges = max;
+        *self.pairs_cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     /// Get the effective max_pairs for a given token, accounting for per-token overrides.
@@ -278,6 +293,14 @@ impl PoolManager {
     pub fn add_pool(&mut self, state: PoolState) {
         let addr = state.address();
         let info = state.info().clone();
+        let canonical = (self.chain_id > 0).then(|| PoolKey::from_pool_info(self.chain_id, &info));
+        if let Some(key) = &canonical {
+            if let Some(existing) = self.key_index.get(key) {
+                if *existing != addr {
+                    return;
+                }
+            }
+        }
         if let Some(log) = self.undo.as_mut() {
             match self.pools.get(&addr) {
                 Some(prev) => {
@@ -296,7 +319,21 @@ impl PoolManager {
             }
         }
         self.known_set.insert(addr);
+        if matches!(
+            info.dex_type,
+            crate::dex_type::DexType::UniswapV4
+                | crate::dex_type::DexType::PancakeInfinity
+                | crate::dex_type::DexType::Balancer
+        ) {
+            if let Some(emitter) = info.factory {
+                self.known_set.insert(emitter);
+            }
+        }
         self.pools.insert(addr, state);
+        self.key_index.retain(|_, existing| *existing != addr);
+        if let Some(key) = canonical {
+            self.key_index.insert(key, addr);
+        }
         if !info.token0.is_zero() {
             self.token_index.entry(info.token0).or_default().push(addr);
         }
@@ -315,8 +352,10 @@ impl PoolManager {
         out.wrapped_native = self.wrapped_native;
         out.balancer_vault = self.balancer_vault;
         out.max_pairs_per_token = self.max_pairs_per_token;
+        out.max_graph_edges = self.max_graph_edges;
         out.concurrency_limit = self.concurrency_limit;
         out.use_latest = self.use_latest;
+        out.chain_id = self.chain_id;
         for addr in addrs {
             if let Some(state) = self.pools.get(addr) {
                 out.add_pool(state.clone());
@@ -343,6 +382,55 @@ impl PoolManager {
     /// Number of pools currently tracked.
     pub fn pool_count(&self) -> usize {
         self.pools.len()
+    }
+
+    pub fn estimated_memory_bytes(&self) -> usize {
+        let mut bytes = std::mem::size_of::<Self>()
+            + self.pools.capacity() * std::mem::size_of::<(Address, PoolState)>()
+            + self.key_index.capacity() * std::mem::size_of::<(PoolKey, Address)>()
+            + self.known_set.capacity() * std::mem::size_of::<Address>()
+            + self.dirty_pools.capacity() * std::mem::size_of::<Address>();
+        for (token, pools) in &self.token_index {
+            bytes += std::mem::size_of::<(Address, Vec<Address>)>()
+                + pools.capacity() * std::mem::size_of::<Address>();
+            let _ = token;
+        }
+        for state in self.pools.values() {
+            bytes += state_estimated_heap_bytes(state);
+        }
+        bytes
+    }
+
+    pub fn enforce_memory_budget(&mut self, max_bytes: usize) -> usize {
+        let mut bytes = self.estimated_memory_bytes();
+        if bytes <= max_bytes {
+            return 0;
+        }
+        let mut addresses: Vec<Address> = self.pools.keys().copied().collect();
+        addresses.sort_by(|left, right| {
+            self.pool_liquidity_estimate(left)
+                .cmp(&self.pool_liquidity_estimate(right))
+                .then_with(|| left.cmp(right))
+        });
+        let mut removed = 0usize;
+        for address in addresses {
+            if bytes <= max_bytes {
+                break;
+            }
+            if let Some(state) = self.pools.remove(&address) {
+                bytes = bytes.saturating_sub(
+                    std::mem::size_of::<PoolState>() + state_estimated_heap_bytes(&state),
+                );
+                removed += 1;
+            }
+        }
+        if removed > 0 {
+            self.pools.shrink_to_fit();
+            self.rebuild_token_index();
+            self.key_index.shrink_to_fit();
+            *self.pairs_cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+        removed
     }
 
     /// All pool addresses (used for transaction filtering during replay).
@@ -445,6 +533,8 @@ impl PoolManager {
                         pairs.push(ArbPair {
                             pool_a: key.0,
                             pool_b: key.1,
+                            pool_a_key: self.pool_key(&key.0),
+                            pool_b_key: self.pool_key(&key.1),
                             shared_token: *token,
                         });
                     }
@@ -452,6 +542,12 @@ impl PoolManager {
             }
         }
 
+        let mut pairs = pairs;
+        if self.max_graph_edges > 0 && pairs.len() > self.max_graph_edges {
+            let dropped = pairs.len() - self.max_graph_edges;
+            pairs.truncate(self.max_graph_edges);
+            tracing::info!("graph edge budget dropped {dropped} pair(s)");
+        }
         let cached = Arc::new(pairs);
         *self.pairs_cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&cached));
         cached
@@ -871,6 +967,36 @@ impl PoolManager {
         })
     }
 
+    pub fn with_chain_id(mut self, chain_id: u64) -> Self {
+        self.chain_id = chain_id;
+        self.rebuild_key_index();
+        self
+    }
+
+    pub fn pool_key(&self, address: &Address) -> Option<PoolKey> {
+        let state = self.pools.get(address)?;
+        (self.chain_id > 0).then(|| PoolKey::from_pool_info(self.chain_id, state.info()))
+    }
+
+    pub fn pool_address(&self, key: &PoolKey) -> Option<Address> {
+        self.key_index.get(key).copied()
+    }
+
+    pub(crate) fn rebuild_key_index(&mut self) {
+        self.key_index = self
+            .pools
+            .iter()
+            .filter_map(|(address, state)| {
+                (self.chain_id > 0).then(|| {
+                    (
+                        PoolKey::from_pool_info(self.chain_id, state.info()),
+                        *address,
+                    )
+                })
+            })
+            .collect();
+    }
+
     /// Set the wrapped native token address.
     pub fn with_wrapped_native(mut self, addr: Address) -> Self {
         self.wrapped_native = Some(addr);
@@ -893,6 +1019,8 @@ impl Clone for PoolManager {
             .clone();
         PoolManager {
             pools: self.pools.clone(),
+            key_index: self.key_index.clone(),
+            chain_id: self.chain_id,
             token_index: self.token_index.clone(),
             pairs_cache: Mutex::new(cache),
             dirty_pools: self.dirty_pools.clone(),
@@ -902,6 +1030,7 @@ impl Clone for PoolManager {
             balancer_vault: self.balancer_vault,
             known_set: self.known_set.clone(),
             max_pairs_per_token: self.max_pairs_per_token,
+            max_graph_edges: self.max_graph_edges,
             token_max_pairs: self.token_max_pairs.clone(),
             concurrency_limit: self.concurrency_limit,
             use_latest: self.use_latest,
@@ -913,6 +1042,30 @@ impl Clone for PoolManager {
 impl Default for PoolManager {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+fn state_estimated_heap_bytes(state: &PoolState) -> usize {
+    match state {
+        PoolState::UniswapV3(state)
+        | PoolState::UniswapV4(state)
+        | PoolState::PancakeInfinity(state) => {
+            state.ticks.len() * std::mem::size_of::<(i32, i128)>()
+        }
+        PoolState::Curve(state) => {
+            state.balances.capacity() * std::mem::size_of::<u128>()
+                + state.token_index.capacity() * std::mem::size_of::<(Address, usize)>()
+                + state.price_scale.capacity() * std::mem::size_of::<u128>()
+        }
+        PoolState::Balancer(state) => {
+            state.balances.capacity() * std::mem::size_of::<u128>()
+                + state.token_index.capacity() * std::mem::size_of::<(Address, usize)>()
+                + state.weights.capacity() * std::mem::size_of::<u128>()
+                + state.scaling_factors.capacity() * std::mem::size_of::<u128>()
+                + state.rate_providers.capacity() * std::mem::size_of::<Option<Address>>()
+                + state.rate_cache.capacity() * std::mem::size_of::<Option<RateCacheEntry>>()
+        }
+        _ => 0,
     }
 }
 
@@ -946,7 +1099,7 @@ mod manager_tests {
     use super::*;
     use crate::data::ExecutedLog;
     use crate::pool::state::pool_types::{PoolInfo, UniswapV2PoolState};
-    use alloy::primitives::{address, Bytes, B256};
+    use alloy::primitives::{address, Bytes, B256, U256};
 
     const POOL: Address = address!("aa00000000000000000000000000000000000001");
     const T_IN: Address = address!("bb00000000000000000000000000000000000001");
@@ -967,6 +1120,123 @@ mod manager_tests {
             reserve1: 1_000_000,
         }));
         pm
+    }
+
+    #[test]
+    fn canonical_keys_dedupe_singleton_pools_with_different_legacy_addresses() {
+        let manager = Address::repeat_byte(0x44);
+        let pool_id = [7u8; 32];
+        let mut pm = PoolManager::new().with_chain_id(43114);
+        for address in [Address::repeat_byte(0x51), Address::repeat_byte(0x52)] {
+            let info = PoolInfo {
+                address,
+                token0: T_IN,
+                token1: T_OUT,
+                fee: 3000,
+                dex_type: crate::dex_type::DexType::UniswapV4,
+                factory: Some(manager),
+                pool_id: Some(pool_id),
+                ..Default::default()
+            };
+            pm.add_pool(PoolState::UniswapV4(
+                crate::pool::state::UniswapV3PoolState::new(info),
+            ));
+        }
+        assert_eq!(pm.pool_count(), 1);
+        let key = PoolKey::EvmSingletonPool {
+            chain_id: 43114,
+            singleton: manager,
+            pool_id,
+        };
+        assert_eq!(pm.pool_address(&key), Some(Address::repeat_byte(0x51)));
+    }
+
+    #[test]
+    fn singleton_swap_is_routed_by_full_pool_id() {
+        let manager = Address::repeat_byte(0x45);
+        let pool = Address::repeat_byte(0x53);
+        let pool_id = [9u8; 32];
+        let info = PoolInfo {
+            address: pool,
+            token0: T_IN,
+            token1: T_OUT,
+            fee: 3000,
+            dex_type: crate::dex_type::DexType::UniswapV4,
+            factory: Some(manager),
+            pool_id: Some(pool_id),
+            ..Default::default()
+        };
+        let mut state = crate::pool::state::UniswapV3PoolState::new(info);
+        state.sqrt_price_x96 = U256::from(1u8);
+        state.liquidity = 1;
+        let mut pm = PoolManager::new().with_chain_id(43114);
+        pm.add_pool(PoolState::UniswapV4(state));
+
+        let mut data = vec![0u8; 160];
+        data[64..96].copy_from_slice(&U256::from(2u8).to_be_bytes::<32>());
+        data[96..128].copy_from_slice(&U256::from(7u8).to_be_bytes::<32>());
+        let log = ExecutedLog {
+            address: manager,
+            topics: vec![*decoders::V4_SWAP_TOPIC, B256::from(pool_id)],
+            data: Bytes::from(data),
+        };
+        pm.update_from_logs(&[log]);
+
+        let PoolState::UniswapV4(updated) = pm.get(&pool).unwrap() else {
+            panic!("V4 state missing");
+        };
+        assert_eq!(updated.sqrt_price_x96, U256::from(2u8));
+        assert_eq!(updated.liquidity, 7);
+        assert!(pm.take_dirty_pools().contains(&pool));
+    }
+
+    #[test]
+    fn arbitrage_pairs_keep_legacy_addresses_and_canonical_keys() {
+        let mut pm = PoolManager::new().with_chain_id(43114);
+        for address in [Address::repeat_byte(0x61), Address::repeat_byte(0x62)] {
+            pm.add_pool(PoolState::UniswapV2(UniswapV2PoolState {
+                info: PoolInfo {
+                    address,
+                    token0: T_IN,
+                    token1: T_OUT,
+                    fee: 30,
+                    dex_type: crate::dex_type::DexType::UniswapV2,
+                    ..Default::default()
+                },
+                reserve0: 1_000,
+                reserve1: 1_000,
+            }));
+        }
+        let pairs = pm.arbitrage_pairs();
+        assert_eq!(pairs.len(), 1);
+        assert!(pairs[0].pool_a_key.is_some());
+        assert!(pairs[0].pool_b_key.is_some());
+        assert_ne!(pairs[0].pool_a, pairs[0].pool_b);
+    }
+
+    #[test]
+    fn memory_budget_defers_low_liquidity_pools() {
+        let mut pm = PoolManager::new().with_chain_id(43114);
+        for index in 1..=100u8 {
+            pm.add_pool(PoolState::UniswapV2(UniswapV2PoolState {
+                info: PoolInfo {
+                    address: Address::repeat_byte(index),
+                    token0: T_IN,
+                    token1: T_OUT,
+                    fee: 30,
+                    dex_type: crate::dex_type::DexType::UniswapV2,
+                    ..Default::default()
+                },
+                reserve0: index as u128 * 1_000,
+                reserve1: index as u128 * 2_000,
+            }));
+        }
+        let before = pm.estimated_memory_bytes();
+        let budget = before / 2;
+        let removed = pm.enforce_memory_budget(budget);
+        assert!(removed > 0);
+        assert!(pm.pool_count() < 100);
+        assert!(pm.estimated_memory_bytes() <= budget);
     }
 
     #[test]

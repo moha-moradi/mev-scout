@@ -1,0 +1,41 @@
+{
+  "tier": "B",
+  "completeness": "official_registry_subset",
+  "pools": [
+    {
+      "chain_id": 42161,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x7f90122BF0700F9E7e1F688fe926940E8839F353",
+      "tvl_usd": 612418.782971,
+      "family": "curve"
+    },
+    {
+      "chain_id": 42161,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x3E01dD8a5E1fb3481F0F589056b428Fc308AF0Fb",
+      "tvl_usd": 38192.119518523,
+      "family": "curve"
+    },
+    {
+      "chain_id": 42161,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x6eB2dc694eB516B16Dc9FBc678C60052BbdD7d80",
+      "tvl_usd": 69685.89083322606,
+      "family": "curve"
+    },
+    {
+      "chain_id": 42161,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x30dF229cefa463e991e29D42DB0bae2e122B2AC7",
+      "tvl_usd": 4472.843302283522,
+      "family": "curve"
+    },
+    {
+      "chain_id": 42161,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xC9B8a3FDECB9D5b218d02555a8Baf332E5B740d5",
+      "tvl_usd": 68920.93183580032,
+      "family": "curve"
+    }
+  ]
+}

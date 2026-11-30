@@ -6,10 +6,15 @@ use tokio::time::{sleep, Duration};
 
 use alloy::primitives::Address;
 use anyhow::Context;
+use futures::StreamExt;
 
-use crate::cache::{ObservationContext, SqliteStore, TokenCache};
+use crate::cache::{
+    fetch_token_prices, CapabilityState, ObservationContext, SqliteStore, TokenCache, TokenPrice,
+};
 use crate::config::validation;
 use crate::config::{ChainConfig, Config, RemoteSourceConfig};
+use crate::dex_type::DexType;
+use crate::exec::VenueRouters;
 use crate::pool::discovery::capability::{BackendCapabilities, ReceiptBackend};
 use crate::pool::discovery::factory_enumeration::{
     enumerate_factories, enumeration_calls, EnumerationBudget,
@@ -17,10 +22,12 @@ use crate::pool::discovery::factory_enumeration::{
 use crate::pool::discovery::remote as remote_src;
 use crate::pool::discovery::source::DiscoveryAdapter;
 use crate::pool::discovery::{
-    validate_pool, DiscoveredPool, DiscoveryConfig, DiscoveryRuntimeOpts, ResolvedFactories,
+    fetch_validated_state, onchain_tvl_metric, quote_probes_from_state, validate_pool,
+    validation_scope, DiscoveredPool, DiscoveryConfig, DiscoveryRuntimeOpts, ObservedCapability,
+    ObservedMetric, ResolvedFactories,
 };
 use crate::pool::identity::PoolKey;
-use crate::pool::state::PoolInfo;
+use crate::pool::state::{PoolInfo, PoolState};
 use crate::progress::{JobProgress, ProgressEvent};
 use crate::resolver::{resolve_time_window, RangeResolver};
 use crate::rpc::{recommended_get_logs_batch, RpcClient};
@@ -71,6 +78,10 @@ pub struct DiscoverOpts {
     pub rpc_concurrency: usize,
     pub incremental: bool,
     pub health_check: bool,
+    pub validate_onchain: bool,
+    pub validate_only: bool,
+    pub quote_probe_amount: u64,
+    pub quote_max_lag_blocks: u64,
     pub json: bool,
     pub solidly_fee_bps: Option<u64>,
     pub resolve_remote_metadata: bool,
@@ -105,6 +116,7 @@ pub struct DiscoverOpts {
     pub dexscreener_enrich: bool,
     /// Market-only DefiLlama enrichment for already-discovered pools.
     pub defillama_market: bool,
+    pub onchain_tvl: bool,
 }
 
 impl Default for DiscoverOpts {
@@ -120,6 +132,10 @@ impl Default for DiscoverOpts {
             rpc_concurrency: 8,
             incremental: false,
             health_check: true,
+            validate_onchain: true,
+            validate_only: false,
+            quote_probe_amount: 1_000_000,
+            quote_max_lag_blocks: 0,
             json: false,
             solidly_fee_bps: None,
             resolve_remote_metadata: true,
@@ -137,6 +153,7 @@ impl Default for DiscoverOpts {
             cursor_key: None,
             dexscreener_enrich: false,
             defillama_market: false,
+            onchain_tvl: false,
         }
     }
 }
@@ -160,6 +177,10 @@ impl DiscoverOpts {
             rpc_concurrency: d.rpc_concurrency,
             incremental: false,
             health_check: d.health_check,
+            validate_onchain: d.validate_onchain,
+            validate_only: d.validate_only,
+            quote_probe_amount: d.quote_probe_amount,
+            quote_max_lag_blocks: d.quote_max_lag_blocks,
             json: matches!(config.output.output, crate::types::OutputFormat::Json),
             solidly_fee_bps: d.solidly_fee_bps.map(u64::from),
             resolve_remote_metadata: d.resolve_remote_metadata,
@@ -177,6 +198,7 @@ impl DiscoverOpts {
             cursor_key: None,
             dexscreener_enrich: d.dexscreener_enrich,
             defillama_market: d.defillama_market,
+            onchain_tvl: d.onchain_tvl,
         }
     }
 }
@@ -756,6 +778,30 @@ async fn run_continuous_discovery(
             "onchain",
             observation,
         );
+        if opts.validate_onchain {
+            let token_prices =
+                token_prices_for_pools(chain_name, &outcome.pools, opts.onchain_tvl).await;
+            if let Err(error) = validate_discovered_universe(
+                rpc,
+                cache,
+                &outcome.pools,
+                from,
+                to,
+                head_hash_text.as_deref(),
+                chain_config.balancer_vault,
+                &venue_routers(chain_config),
+                opts.quote_probe_amount,
+                opts.quote_max_lag_blocks,
+                opts.rpc_concurrency,
+                &token_prices,
+                &token_cache,
+                progress,
+            )
+            .await
+            {
+                tracing::warn!("continuous Stage 4 validation incomplete: {error:#}");
+            }
+        }
         pools.extend(outcome.pools);
         active.extend(outcome.active_blocks);
         progress.log(&format!(
@@ -1159,6 +1205,84 @@ fn mark_receipt_scan_window(
     Ok(())
 }
 
+fn venue_routers(chain_config: &ChainConfig) -> VenueRouters {
+    VenueRouters {
+        lb_router_v21: chain_config.lb_router_v21,
+        lb_router_v22: chain_config.lb_router_v22,
+        lb_factory_versions: chain_config.lb_factory_versions.clone().unwrap_or_default(),
+        pendle_router: chain_config.pendle_router,
+    }
+}
+
+async fn token_prices_for_pools(
+    chain: ChainName,
+    pools: &[DiscoveredPool],
+    enabled: bool,
+) -> HashMap<Address, TokenPrice> {
+    if !enabled {
+        return HashMap::new();
+    }
+    let mut addresses = HashSet::new();
+    for pool in pools {
+        addresses.insert(pool.token0);
+        addresses.insert(pool.token1);
+        if let Some(tokens) = &pool.underlying_tokens {
+            addresses.extend(tokens.iter().copied());
+        }
+    }
+    addresses.remove(&Address::ZERO);
+    let addresses: Vec<Address> = addresses.into_iter().collect();
+    fetch_token_prices(chain, &addresses).await
+}
+
+fn execution_capability(
+    family: DexType,
+    state: Option<&PoolState>,
+    balancer_vault: Option<Address>,
+    routers: &VenueRouters,
+) -> (CapabilityState, &'static str) {
+    match (family, state) {
+        (DexType::UniswapV2, Some(PoolState::UniswapV2(_)))
+        | (DexType::UniswapV3, Some(PoolState::UniswapV3(_)))
+        | (DexType::Curve | DexType::Solidly | DexType::Camelot, Some(PoolState::Curve(_))) => {
+            (CapabilityState::Verified, "executor leg verified")
+        }
+        (DexType::Balancer, Some(PoolState::Balancer(state)))
+            if balancer_vault.is_some() && state.pool_id.is_some() =>
+        {
+            (
+                CapabilityState::Verified,
+                "Balancer vault executor verified",
+            )
+        }
+        (DexType::TraderJoeLB, Some(PoolState::TraderJoeLB(state))) => {
+            let version = state
+                .info
+                .factory
+                .and_then(|factory| routers.lb_factory_versions.get(&factory).copied())
+                .unwrap_or(2);
+            let router = match version {
+                2 => routers.lb_router_v21,
+                3 => routers.lb_router_v22,
+                _ => None,
+            };
+            if router.is_some() {
+                (CapabilityState::Verified, "versioned LB router verified")
+            } else {
+                (CapabilityState::Unsupported, "LB router is not configured")
+            }
+        }
+        (DexType::Pendle, Some(PoolState::Pendle(state)))
+            if routers.pendle_router.is_some()
+                && !state.pt_address.is_zero()
+                && !state.sy_address.is_zero() =>
+        {
+            (CapabilityState::Verified, "Pendle PT/SY router verified")
+        }
+        _ => (CapabilityState::Unsupported, "no verified executor route"),
+    }
+}
+
 /// Attach protocol-correct Stage 4 validation evidence to every pool that was
 /// just persisted. A failed probe records `rejected`; it never deletes the
 /// Master row and never promotes an external candidate to verified.
@@ -1166,30 +1290,116 @@ async fn validate_discovered_universe(
     rpc: &RpcClient,
     cache: &SqliteStore,
     pools: &[DiscoveredPool],
+    window_from: u64,
     block: u64,
     block_hash: Option<&str>,
+    balancer_vault: Option<Address>,
+    routers: &VenueRouters,
+    quote_probe_amount: u64,
+    quote_max_lag_blocks: u64,
+    rpc_concurrency: usize,
+    token_prices: &HashMap<Address, TokenPrice>,
+    token_cache: &TokenCache,
     progress: &dyn JobProgress,
 ) -> anyhow::Result<()> {
     if pools.is_empty() {
         return Ok(());
     }
     let chain_id = cache.chain_id();
+    let hash = block_hash.map(str::to_string);
     let mut verified = 0usize;
-    for pool in pools {
-        let legacy: PoolInfo = pool.clone().into();
-        let key = PoolKey::from_pool_info(chain_id, &legacy);
-        let Some(observation_id) = cache.latest_observation_id(&key)? else {
-            continue;
-        };
-        let outcome = validate_pool(rpc, pool, block, block_hash.map(ToString::to_string)).await;
-        let verified_this = outcome.state == crate::cache::ValidationState::Verified;
-        let evidence = outcome.into_evidence(key, observation_id);
-        cache.record_validation_evidence(&evidence)?;
-        verified += usize::from(verified_this);
+    let mut probes = Vec::new();
+    let mut stream = futures::stream::iter(pools.iter())
+        .map(|pool| {
+            let rpc = rpc.clone();
+            let hash = hash.clone();
+            async move {
+                let legacy: PoolInfo = pool.clone().into();
+                let key = PoolKey::from_pool_info(chain_id, &legacy);
+                let Some(observation_id) = cache.latest_observation_id(&key)? else {
+                    return Ok(None);
+                };
+                let mut outcome = validate_pool(&rpc, pool, block, hash.clone()).await;
+                let verified_this = outcome.state == crate::cache::ValidationState::Verified;
+                let recent_creation = pool.creation_block >= window_from;
+                outcome.metrics.push(ObservedMetric {
+                    metric: "recent_creation",
+                    value: Some(recent_creation as u8 as f64),
+                    value_text: Some(recent_creation.to_string()),
+                    block_number: Some(block),
+                    source: "onchain",
+                    provenance: Some("creation_block within discovery window".to_string()),
+                });
+                if let Some(tvl) = pool.tvl_usd {
+                    outcome.metrics.push(ObservedMetric {
+                        metric: "tvl_usd_reported",
+                        value: Some(tvl),
+                        value_text: Some(tvl.to_string()),
+                        block_number: None,
+                        source: "remote",
+                        provenance: Some("discovered_pool.market_fields".to_string()),
+                    });
+                }
+                let state = if verified_this {
+                    fetch_validated_state(&rpc, pool, block, balancer_vault).await
+                } else {
+                    None
+                };
+                let scope = validation_scope(pool.dex_type);
+                let (execution_state, execution_reason) =
+                    execution_capability(pool.dex_type, state.as_ref(), balancer_vault, routers);
+                outcome.capabilities.push(ObservedCapability {
+                    capability: "execution",
+                    scope,
+                    state: execution_state,
+                    block_number: Some(block),
+                    reason: Some(execution_reason.to_string()),
+                });
+                if let Some(state) = state.as_ref() {
+                    if let Some(metric) =
+                        onchain_tvl_metric(state, token_prices, token_cache, block)
+                    {
+                        outcome.metrics.push(metric);
+                    }
+                }
+                anyhow::Ok(Some((
+                    key,
+                    observation_id,
+                    outcome,
+                    state,
+                    verified_this,
+                    scope,
+                )))
+            }
+        })
+        .buffer_unordered(rpc_concurrency);
+    while let Some(result) = stream.next().await {
+        if let Some((key, observation_id, outcome, state, verified_this, scope)) = result? {
+            if let Some(state) = state.as_ref() {
+                probes.extend(quote_probes_from_state(
+                    chain_id,
+                    state,
+                    quote_probe_amount as u128,
+                    block,
+                    hash.clone(),
+                    scope,
+                ));
+            }
+            let evidence = outcome.into_evidence(key, observation_id);
+            cache.record_validation_evidence(&evidence)?;
+            verified += usize::from(verified_this);
+        }
     }
+    cache.record_quote_probes(&probes)?;
+    cache.refresh_quote_probe_freshness(block, quote_max_lag_blocks)?;
+    cache.admit_execution_scopes(0)?;
+    let quoteable = cache.quoteable_pool_keys()?.len();
+    let simulation_ready = cache.simulation_ready_pool_keys()?.len();
+    let execution_ready = cache.execution_ready_pool_keys()?.len();
     progress.log(&format!(
-        "Stage 4 validation: verified {verified} of {} pool(s) at block {block}",
-        pools.len()
+        "Stage 4 validation: verified {verified} of {} pool(s), {} quote probe(s); inventory quoteable={quoteable}, simulation-ready={simulation_ready}, execution-ready={execution_ready}",
+        pools.len(),
+        probes.len()
     ));
     Ok(())
 }
@@ -1224,6 +1434,10 @@ pub async fn job_discover(
     anyhow::ensure!(
         opts.rpc_concurrency > 0,
         "rpc_concurrency must be at least 1"
+    );
+    anyhow::ensure!(
+        opts.quote_probe_amount > 0,
+        "quote_probe_amount must be greater than zero"
     );
     anyhow::ensure!(
         !(opts.is_time_range && opts.is_cursor),
@@ -1463,6 +1677,48 @@ pub async fn job_discover(
     match TokenCache::load(&cache) {
         Ok(persisted) => token_cache.merge(persisted),
         Err(e) => tracing::warn!("Failed to load token cache from SQLite: {e:#}"),
+    }
+
+    if opts.validate_only {
+        anyhow::ensure!(
+            opts.validate_onchain,
+            "validate_only requires validate_onchain=true"
+        );
+        let pools: Vec<DiscoveredPool> = cache
+            .list_discovered_pools()?
+            .into_iter()
+            .map(DiscoveredPool::from)
+            .collect();
+        let token_prices = token_prices_for_pools(chain_name, &pools, opts.onchain_tvl).await;
+        validate_discovered_universe(
+            &rpc,
+            &cache,
+            &pools,
+            0,
+            to,
+            head_hash_text.as_deref(),
+            chain_config.balancer_vault,
+            &venue_routers(&chain_config),
+            opts.quote_probe_amount,
+            opts.quote_max_lag_blocks,
+            opts.rpc_concurrency,
+            &token_prices,
+            &token_cache,
+            progress,
+        )
+        .await?;
+        run_guard.status = "complete";
+        progress.log(&format!(
+            "Validation-only pass complete for {} pool(s)",
+            pools.len()
+        ));
+        return Ok(DiscoverOutcome {
+            pools_found: pools.len(),
+            active_blocks: 0,
+            remote_count: 0,
+            pools,
+            rpc_metrics: Some(rpc.metrics_snapshot()),
+        });
     }
 
     // start-block guard.
@@ -1794,17 +2050,24 @@ pub async fn job_discover(
         progress.log(&format!("Cached {persisted} pool(s) to {cache_path}"));
     }
 
-    // Stage 4: attach protocol-correct on-chain evidence. This records
-    // `rejected`/`unsupported` for pools that fail validation while preserving
-    // every Master row; readiness remains scoped and unclaimed until a quote
-    // probe is recorded and refreshed.
-    if !is_remote_only {
+    // Stage 4: attach protocol-correct on-chain evidence, scoped quote probes,
+    // and readiness flags while retaining every Master row.
+    if !is_remote_only && opts.validate_onchain {
+        let token_prices = token_prices_for_pools(chain_name, &pools, opts.onchain_tvl).await;
         if let Err(error) = validate_discovered_universe(
             &rpc,
             &cache,
             &pools,
+            from,
             to,
             head_hash_text.as_deref(),
+            chain_config.balancer_vault,
+            &venue_routers(&chain_config),
+            opts.quote_probe_amount,
+            opts.quote_max_lag_blocks,
+            opts.rpc_concurrency,
+            &token_prices,
+            &token_cache,
             progress,
         )
         .await
@@ -1813,9 +2076,7 @@ pub async fn job_discover(
             progress.log(&format!("Stage 4 validation incomplete: {error:#}"));
         }
     } else {
-        progress.log(
-            "Stage 4 validation skipped for remote-only source (external rows remain market-only)",
-        );
+        progress.log("Stage 4 validation skipped for remote-only or disabled validation");
     }
 
     progress.log(&format!(

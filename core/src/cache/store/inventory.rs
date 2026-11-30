@@ -64,6 +64,16 @@ impl super::SqliteStore {
         self.meta_u64("registry_revision").unwrap_or(1)
     }
 
+    pub fn list_master_inventory_keys(&self) -> anyhow::Result<Vec<String>> {
+        let conn = self.conn();
+        let mut stmt = conn
+            .prepare("SELECT pool_key FROM pool_identity WHERE chain_id = ?1 ORDER BY pool_key")?;
+        let rows = stmt.query_map(params![self.chain_id() as i64], |row| {
+            row.get::<_, String>(0)
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
     fn meta_u64(&self, key: &str) -> anyhow::Result<u64> {
         let conn = self.conn();
         let value: Option<String> = conn
@@ -594,7 +604,10 @@ impl super::SqliteStore {
             let affected_pools: Vec<String> = {
                 let mut stmt = conn.prepare(
                     "SELECT DISTINCT pool_key FROM pool_observation
-                     WHERE chain_id = ?1 AND valid = 1 AND block_number > ?2",
+                     WHERE chain_id = ?1 AND valid = 1 AND block_number > ?2
+                     UNION
+                     SELECT DISTINCT pool_key FROM pool_quote_probe
+                     WHERE block_number > ?2",
                 )?;
                 let rows = stmt.query_map(params![chain_id as i64, ancestor as i64], |row| {
                     row.get::<_, String>(0)
@@ -606,6 +619,12 @@ impl super::SqliteStore {
                 "UPDATE pool_observation SET valid = 0, orphaned_at = ?1
                  WHERE chain_id = ?2 AND valid = 1 AND block_number > ?3",
                 params![now, chain_id as i64, ancestor as i64],
+            )?;
+            conn.execute(
+                "UPDATE pool_quote_probe
+                 SET state = 'orphaned', orphaned_at = ?1
+                 WHERE block_number > ?2 AND orphaned_at IS NULL",
+                params![now, ancestor as i64],
             )?;
             conn.execute(
                 "UPDATE scan_window SET state = 'pending', cursor_block = NULL,
@@ -646,6 +665,7 @@ impl super::SqliteStore {
                     "UPDATE pool_status
                      SET validation_state = ?1, quoteable = 0,
                          simulation_ready = 0, execution_ready = 0,
+                         status_revision = status_revision + 1,
                          admission_reason = ?2, registry_revision = ?3,
                          updated_at = ?4
                      WHERE pool_key = ?5",
@@ -656,6 +676,12 @@ impl super::SqliteStore {
                         now,
                         pool_key
                     ],
+                )?;
+                conn.execute(
+                    "UPDATE live_admission
+                     SET current = 0, state = 'suspended'
+                     WHERE pool_key = ?1 AND current = 1",
+                    params![pool_key],
                 )?;
             }
 
@@ -678,6 +704,10 @@ impl super::SqliteStore {
         })();
         if result.is_err() {
             let _ = conn.execute_batch("ROLLBACK;");
+        }
+        drop(conn);
+        if result.is_ok() {
+            self.recompute_all_readiness()?;
         }
         result
     }

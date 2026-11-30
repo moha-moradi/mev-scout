@@ -3,6 +3,24 @@ use alloy::primitives::Address;
 use crate::pool::state::PoolInfo;
 
 impl super::SqliteStore {
+    pub fn get_discovered_pool_by_key(
+        &self,
+        key: &crate::pool::identity::PoolKey,
+    ) -> anyhow::Result<Option<PoolInfo>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT p.address, p.token0, p.token1, p.fee, p.dex_type, p.tick_spacing, p.creation_block, p.pool_id, p.factory, p.is_stable, p.underlying_tokens, p.balancer_pool_type, p.hook_address, p.bin_step, p.maturity_timestamp, p.dex_name, p.token0_symbol, p.token1_symbol, p.tvl_usd, p.volume_usd_24h, p.volume_usd_30d, p.derivation_version
+             FROM pool_info_legacy_complete p
+             JOIN pool_legacy_snapshot l ON l.address = p.address
+             WHERE l.pool_key = ?1",
+        )?;
+        let mut rows = stmt.query(rusqlite::params![key.to_string()])?;
+        match rows.next()? {
+            Some(row) => Ok(Some(super::row_to_pool_info(row)?)),
+            None => Ok(None),
+        }
+    }
+
     pub fn get_discovered_pool(&self, address: &Address) -> anyhow::Result<Option<PoolInfo>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
@@ -95,7 +113,8 @@ impl super::SqliteStore {
     /// a discovery bootstrap is needed without materializing every row.
     pub fn pool_count(&self) -> anyhow::Result<usize> {
         let conn = self.conn();
-        let count: i64 = conn.query_row("SELECT COUNT(*) FROM pool_info", [], |row| row.get(0))?;
+        let count: i64 =
+            conn.query_row("SELECT COUNT(*) FROM pool_identity", [], |row| row.get(0))?;
         Ok(count.max(0) as usize)
     }
 

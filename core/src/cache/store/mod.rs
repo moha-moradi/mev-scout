@@ -20,8 +20,8 @@ pub(crate) mod v16;
 pub use inventory::ObservationContext;
 pub use stage3::{ScanCursorState, WindowFinalize, WindowFinalizeOutcome};
 pub use stage4::{
-    Admission, CapabilityEvidence, CapabilityState, MetricEvidence, QuoteProbe, Stage4Status,
-    ValidationEvidence, ValidationState,
+    Admission, CapabilityEvidence, CapabilityState, MetricEvidence, QuoteProbe, ReadinessScope,
+    Stage4Status, ValidationEvidence, ValidationState,
 };
 
 use std::path::Path;
@@ -88,6 +88,27 @@ impl SqliteStore {
     pub fn open_with_chain_id(path: impl AsRef<Path>, chain_id: u64) -> anyhow::Result<Self> {
         anyhow::ensure!(chain_id > 0, "chain id must be non-zero");
         Self::open_internal(path, Some(chain_id))
+    }
+
+    pub fn open_read_only_with_chain_id(
+        path: impl AsRef<Path>,
+        chain_id: u64,
+    ) -> anyhow::Result<Self> {
+        anyhow::ensure!(chain_id > 0, "chain_id must be non-zero");
+        let conn = Connection::open_with_flags(
+            path.as_ref(),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.execute_batch("PRAGMA query_only=ON; PRAGMA busy_timeout=5000;")?;
+        let store = Self {
+            conn: Arc::new(Mutex::new(conn)),
+        };
+        let stored = store.chain_id();
+        anyhow::ensure!(
+            stored == chain_id,
+            "cache chain id {stored} does not match requested chain id {chain_id}"
+        );
+        Ok(store)
     }
 
     fn open_internal(path: impl AsRef<Path>, chain_id: Option<u64>) -> anyhow::Result<Self> {

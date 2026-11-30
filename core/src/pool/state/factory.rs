@@ -769,6 +769,20 @@ impl PoolManager {
     }
 
     pub(crate) fn rebuild_token_index(&mut self) {
+        self.rebuild_key_index();
+        self.known_set = self.pools.keys().copied().collect();
+        for state in self.pools.values() {
+            if matches!(
+                state.info().dex_type,
+                crate::dex_type::DexType::UniswapV4
+                    | crate::dex_type::DexType::PancakeInfinity
+                    | crate::dex_type::DexType::Balancer
+            ) {
+                if let Some(emitter) = state.info().factory {
+                    self.known_set.insert(emitter);
+                }
+            }
+        }
         self.token_index.clear();
         for (addr, ps) in &self.pools {
             for token in ps.tokens() {

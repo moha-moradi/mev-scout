@@ -1,0 +1,24 @@
+{
+  "chain_id": 43114,
+  "block_number": 500,
+  "metrics": {
+    "ground_truth_tier": "D_synthetic_fixture",
+    "attempted_routes": 4,
+    "quote_success_rate": 0.5,
+    "quoted_routes": 2,
+    "reference_candidates": 1,
+    "matched": 1,
+    "missing": 0,
+    "false_positives": 2,
+    "candidate_recall": 1.0,
+    "profitable_rate": 0.5,
+    "simulation_success_rate": 1.0,
+    "simulated_net_pnl": "239733"
+  },
+  "missing_routes": [],
+  "false_positive_routes": [
+    "43114:evm_pool_address:0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa>43114:evm_pool_address:0xcccccccccccccccccccccccccccccccccccccccc:0x1111111111111111111111111111111111111111>0x2222222222222222222222222222222222222222>0x3333333333333333333333333333333333333333",
+    "43114:evm_pool_address:0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb>43114:evm_pool_address:0xcccccccccccccccccccccccccccccccccccccccc:0x1111111111111111111111111111111111111111>0x2222222222222222222222222222222222222222>0x3333333333333333333333333333333333333333"
+  ],
+  "caveat": "Reference is an independent brute-force V2/V3 quote enumerator over the supplied frozen snapshot; it is not landed-opportunity recall."
+}

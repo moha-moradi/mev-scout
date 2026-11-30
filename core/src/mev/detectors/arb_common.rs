@@ -207,6 +207,7 @@ pub(super) fn build_arb_opportunity(input: ArbOpportunityInput) -> MevOpportunit
         strategy: input.strategy,
         pool_a: input.pool_a,
         pool_b: input.pool_b,
+        pool_keys: None,
         token_in: input.token_in,
         token_out: input.token_out,
         input_amount: U256::from(input.input_amount),

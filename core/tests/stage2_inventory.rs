@@ -32,7 +32,7 @@ fn temp_db(name: &str) -> PathBuf {
     path
 }
 
-/// Build a v13-shaped database from a freshly initialized v14 file, then
+/// Build a v13-shaped database from a freshly initialized current file, then
 /// reopen it so the normal migration path has to rebuild the Master Inventory.
 fn v13_fixture(path: &Path, rows: &[PoolInfo], seed_version: bool, sparse: bool) {
     {
@@ -41,6 +41,12 @@ fn v13_fixture(path: &Path, rows: &[PoolInfo], seed_version: bool, sparse: bool)
     let conn = Connection::open(path).unwrap();
     conn.execute_batch(
         "
+        DROP VIEW IF EXISTS quoteable_pool_registry;
+        DROP VIEW IF EXISTS quoteable_pool_scope;
+        DROP VIEW IF EXISTS simulation_ready_pool_registry;
+        DROP VIEW IF EXISTS simulation_ready_pool_scope;
+        DROP VIEW IF EXISTS execution_ready_pool_registry;
+        DROP VIEW IF EXISTS execution_ready_pool_scope;
         DROP TRIGGER IF EXISTS pool_info_no_insert;
         DROP TRIGGER IF EXISTS pool_info_no_update;
         DROP TRIGGER IF EXISTS pool_info_no_delete;
@@ -49,6 +55,11 @@ fn v13_fixture(path: &Path, rows: &[PoolInfo], seed_version: bool, sparse: bool)
         DROP TRIGGER IF EXISTS pool_info_legacy_complete_no_delete;
         DROP VIEW IF EXISTS pool_info;
         DROP VIEW IF EXISTS pool_info_legacy_complete;
+        DROP TABLE IF EXISTS live_admission_reason;
+        DROP TABLE IF EXISTS live_admission;
+        DROP TABLE IF EXISTS pool_quote_probe;
+        DROP TABLE IF EXISTS pool_capability;
+        DROP TABLE IF EXISTS observation_metric;
         CREATE TABLE pool_info AS
         SELECT address, token0, token1, fee, dex_type, tick_spacing, creation_block,
                pool_id, factory, is_stable, underlying_tokens, balancer_pool_type,
@@ -346,7 +357,7 @@ fn migration_sparse_v13_with_unseeded_version_is_idempotent() {
     let version: i64 = conn
         .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 15);
+    assert_eq!(version, 16);
     let restored: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM pragma_table_info('pool_info') WHERE name IN ('dex_name','tvl_usd','derivation_version')",

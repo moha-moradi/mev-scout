@@ -182,7 +182,18 @@ mev-scout live --exec anvil --blocks 8        # same path on a local Anvil fork
 | `--pending-backrun` | Re-quote backruns around large pending swaps with `quote_expires_at` and `victim_tx_index`; overrides `[live].pending_backrun` |
 | `--optimizer-sweep` | Enable the candidate-L amount sweep before ledger admission; requires `--sim state`, overrides `[paper].optimizer_sweep` (default off) |
 
-The four `Live` flags feed the quote gate in `split_by_quote_freshness`, which
+| `[live].max_live_pools` | Maximum execution-ready pools loaded into Live; zero means unlimited |
+| `[live].max_graph_edges` | Maximum arbitrage pair-graph edges; zero means unlimited |
+| `[live].max_multihop_depth` | Maximum multi-hop cycle depth (default 4) |
+| `[live].max_negative_cycles` | Maximum multi-hop cycles emitted per pass (default 16) |
+| `[live].max_cycle_attempts` | Maximum multi-hop ban/retry attempts (default 64) |
+| `[live].max_multihop_edges_per_token` | Directed multi-hop edge budget per token; zero means unlimited |
+| `[live].max_manager_memory_mb` | Structural manager-memory guard in MiB; deferred pools are logged |
+| `[live].max_rpc_calls_per_refresh` | RPC-attempt budget for one staged registry refresh |
+| `[live].registry_refresh_timeout_ms` | Keep the previous manager generation if refresh exceeds this time |
+| `[live].discovery_cadence_ms` | Local incremental discovery cadence inside `live --loop` |
+
+The `Live` flags feed the quote gate in `split_by_quote_freshness`, which
 runs **before** `update_ledger`: expired, drifted or risk-flagged candidates
 land in `rejected_candidates` instead of the ledger. See also the `quotes:`
 and `competition:` lines in the end-of-session report below.
@@ -207,18 +218,20 @@ flowchart TB
     B -- "yes" --> D
     B -- "no" --> C["TokenCache::warm<br/>bundled known tokens<br/>+ merge from SQLite"]
     C --> D{"pools in cache?"}
-    D -- "yes" --> F
+    D -- "yes" --> G["incremental local discovery<br/>new blocks only"]
     D -- "no" --> E["hybrid discovery<br/>factory getLogs lookback<br/>+ aggregator TVL ranking<br/>persist universe → SQLite"]
-    E --> F["scan latest 64 blocks"]
+    E --> F["load execution-ready scopes<br/>from read-only inventory"]
+    G --> F
+    F --> H["scan latest 64 blocks<br/>+ registry revision refresh"]
 ```
 
 Order matches `cli/src/commands/live.rs` `bootstrap`: `bootstrap_tokens` then
-`bootstrap_pools`. Pool bootstrap follows `[discover]` defaults
-(`source = hybrid`, `min_tvl = 25000`); optional `[discover].lookback_days`
-overrides the chain's `pool_discovery_lookback_blocks`. Override with
-`[discover].source = "onchain"` for a pure factory scan with no aggregator
-HTTP. Tokens still come from the bundled known-token list. Both steps log
-what they did and are skipped on later runs. Bootstrap failures warn rather
+`bootstrap_pools`. A fresh cache runs the configured discovery lookback; a
+populated cache runs incremental discovery instead of skipping it. Live loads
+only Execution-ready scopes through a read-only inventory connection, polls
+`registry_revision`, and stages replacement manager generations. The loop also
+runs local incremental discovery on `[live].discovery_cadence_ms`; external
+adapters are never on that continuous path. Bootstrap failures warn rather
 than abort — the subsequent scan reports the real problem.
 
 #### End-of-session report
@@ -313,13 +326,18 @@ mev-scout discover --continuous                           # local-only head poll
 | `--continuous` / `--continuous-poll-ms` | Local head-polling discovery; remote/enrichment flags are rejected |
 | `--enumerate-factories` | Add bounded `allPairsLength`/`allPairs` bootstrap evidence |
 | `--dexscreener-enrich` / `--defillama-market` | Market-only enrichment; never adds or re-keys pools |
-| `--incremental` | Resume from max cached `creation_block` |
+| `--incremental` | Resume from contiguous per-source coverage; retry uncovered gaps |
 | *(no range)* | Same as `--incremental` when the cache is populated, else `pool_discovery_lookback_blocks` → tip |
 | `[discover].lookback_days` | Optional override of chain `pool_discovery_lookback_blocks` |
 | `[discover].factory_batch_size` | Factory getLogs batch size override |
 | `[discover].resolve_remote_metadata` | Resolve remote pool metadata (default `true`) |
 | `[discover].min_tvl` | TVL floor for hybrid/remote ranking (default 25000) |
-| `[discover].health_check` | Drop drained/paused pools (default on) |
+| `[discover].health_check` | Report drained/paused state without deleting Master rows (default on) |
+| `[discover].validate_onchain` | Validate persisted pools and emit scoped quote probes (default on) |
+| `[discover].validate_only` | Skip acquisition and revalidate the existing Master Inventory |
+| `[discover].quote_probe_amount` | Raw token amount for quote probes (default 1000000) |
+| `[discover].quote_max_lag_blocks` | Quote freshness lag; zero requires the discovery head |
+| `[discover].onchain_tvl` | Calculate on-chain TVL when DefiLlama token prices are available |
 | `[discover].max_pools` | Cap after TVL ranking (default 1000) |
 | `output = "json"` | Machine-readable pool list (`table` = human lines; csv not implemented for discover) |
 | `[discover].batch_size` / `rpc_concurrency` | getLogs chunk size and metadata concurrency |
@@ -332,10 +350,13 @@ flowchart TB
     F --> R["optional remote aggregators<br/>GeckoTerminal + DexScreener"]
     R --> K["merge + explorer ranking<br/>min_tvl / max_pools"]
     K --> Q{"[discover].health_check? (default on)"}
-    Q -- yes --> P["drop drained/paused pools<br/>(on-chain state probe)"]
+    Q -- yes --> P["report drained/paused state<br/>never delete Master rows"]
     Q -- no --> T
-    P --> T["persist universe → SQLite<br/>(cache-first merge, never clobber richer rows)"]
-    T --> U["output: table (human lines) or json from TOML"]
+    P --> T["observation-based persist → SQLite"]
+    T --> V{"[discover].validate_onchain? (default on)"}
+    V -- yes --> W["protocol validation + scoped quote probes<br/>freshness/reorg → readiness + admission"]
+    V -- no --> U
+    W --> U["output: table (human lines) or json from TOML"]
 ```
 
 ### 3.4 Detection pipeline (shared by `live`)

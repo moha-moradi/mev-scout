@@ -268,6 +268,10 @@ fn config_for(args: &Args, iteration: usize) -> anyhow::Result<Config> {
         lookback_days: None,
         rpc_concurrency: 8,
         health_check: false,
+        validate_onchain: false,
+        validate_only: false,
+        quote_probe_amount: 1_000_000,
+        quote_max_lag_blocks: 0,
         min_tvl: 0.0,
         max_pools: 100_000,
         resolve_remote_metadata: false,
@@ -294,6 +298,7 @@ fn config_for(args: &Args, iteration: usize) -> anyhow::Result<Config> {
         factory_enumeration_max_pairs: 10_000,
         dexscreener_enrich: false,
         defillama_market: false,
+        onchain_tvl: false,
         remote_sources: Vec::new(),
     };
 

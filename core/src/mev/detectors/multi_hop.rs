@@ -48,6 +48,10 @@ const RELAX_EPS: f64 = 1e-12;
 pub struct MultiHopArbDetector {
     block_number: u64,
     seen: std::collections::HashMap<(Address, Address, Address, Address), (u128, u128)>,
+    max_depth: usize,
+    max_negative_cycles: usize,
+    max_cycle_attempts: usize,
+    max_edges_per_token: usize,
 }
 
 impl MultiHopArbDetector {
@@ -56,7 +60,25 @@ impl MultiHopArbDetector {
         Self {
             block_number,
             seen: std::collections::HashMap::new(),
+            max_depth: 4,
+            max_negative_cycles: MAX_NEGATIVE_CYCLES,
+            max_cycle_attempts: MAX_CYCLE_ATTEMPTS,
+            max_edges_per_token: 0,
         }
+    }
+
+    pub fn with_limits(
+        mut self,
+        max_depth: usize,
+        max_negative_cycles: usize,
+        max_cycle_attempts: usize,
+        max_edges_per_token: usize,
+    ) -> Self {
+        self.max_depth = max_depth.max(2).min(8);
+        self.max_negative_cycles = max_negative_cycles;
+        self.max_cycle_attempts = max_cycle_attempts;
+        self.max_edges_per_token = max_edges_per_token;
+        self
     }
 
     /// Scan all pool paths and emit profitable multi-hop arbitrage opportunities.
@@ -68,10 +90,19 @@ impl MultiHopArbDetector {
     /// detection pass of a block, then [`ScanScope::Dirty`] with the set of pools
     /// touched by earlier transactions — a cycle must contain at least one dirty pool.
     pub fn detect(&mut self, ctx: DetectCtx<'_>) -> Vec<MevOpportunity> {
-        let max_depth = 4usize;
         let mut opportunities = Vec::new();
 
-        let paths = Self::find_negative_cycle_paths(ctx.pool_manager, max_depth, ctx.scope);
+        let (paths, dropped_edges) = Self::find_negative_cycle_paths_with_limits(
+            ctx.pool_manager,
+            self.max_depth,
+            ctx.scope,
+            self.max_negative_cycles,
+            self.max_cycle_attempts,
+            self.max_edges_per_token,
+        );
+        if dropped_edges > 0 {
+            tracing::info!("multi-hop edge budget dropped {dropped_edges} edge(s)");
+        }
 
         for path in &paths {
             if let Some(opp) = Self::check_path(
@@ -113,17 +144,36 @@ impl MultiHopArbDetector {
         max_depth: usize,
         scope: &ScanScope,
     ) -> Vec<Vec<Address>> {
-        let graph = TokenGraph::build(pm);
+        Self::find_negative_cycle_paths_with_limits(
+            pm,
+            max_depth,
+            scope,
+            MAX_NEGATIVE_CYCLES,
+            MAX_CYCLE_ATTEMPTS,
+            0,
+        )
+        .0
+    }
+
+    fn find_negative_cycle_paths_with_limits(
+        pm: &PoolManager,
+        max_depth: usize,
+        scope: &ScanScope,
+        max_negative_cycles: usize,
+        max_cycle_attempts: usize,
+        max_edges_per_token: usize,
+    ) -> (Vec<Vec<Address>>, usize) {
+        let (graph, dropped_edges) = TokenGraph::build_with_budget(pm, max_edges_per_token);
         if graph.is_empty() {
-            return Vec::new();
+            return (Vec::new(), dropped_edges);
         }
         let rounds = max_depth.min(8);
         let mut banned: HashSet<Address> = HashSet::new();
         let mut emitted: HashSet<Vec<Address>> = HashSet::new();
         let mut out: Vec<Vec<Address>> = Vec::new();
 
-        for _ in 0..MAX_CYCLE_ATTEMPTS {
-            if out.len() >= MAX_NEGATIVE_CYCLES {
+        for _ in 0..max_cycle_attempts {
+            if out.len() >= max_negative_cycles {
                 break;
             }
             let Some(candidate) = graph.find_negative_cycle(rounds, max_depth, &banned) else {
@@ -157,7 +207,7 @@ impl MultiHopArbDetector {
             }
         }
 
-        out
+        (out, dropped_edges)
     }
 
     /// BFS-limited enumeration of pool paths through the token graph.
@@ -735,12 +785,22 @@ impl TokenGraph {
         self.adj.is_empty()
     }
 
-    fn build(pm: &PoolManager) -> Self {
+    fn build_with_budget(pm: &PoolManager, max_edges_per_token: usize) -> (Self, usize) {
         let mut token_ids: HashMap<Address, usize> = HashMap::new();
         let mut tokens: Vec<Address> = Vec::new();
         let mut adj: Vec<Vec<Edge>> = Vec::new();
+        let mut dropped_edges = 0usize;
+        let mut addresses = pm.pool_addresses();
+        addresses.sort_by(|left, right| {
+            pm.pool_liquidity_estimate(right)
+                .cmp(&pm.pool_liquidity_estimate(left))
+                .then_with(|| left.cmp(right))
+        });
 
-        for pool in pm.all_pools() {
+        for address in addresses {
+            let Some(pool) = pm.get(&address) else {
+                continue;
+            };
             let info = pool.info();
             if info.token0.is_zero() || info.token1.is_zero() || info.token0 == info.token1 {
                 continue;
@@ -749,26 +809,34 @@ impl TokenGraph {
             let v = intern_token(&mut token_ids, &mut tokens, &mut adj, info.token1);
 
             if let Some(rate) = marginal_exchange_rate(pool, info.token0, info.token1) {
-                if let Some(w) = neg_log(rate) {
-                    adj[u].push(Edge {
-                        to: v,
-                        pool: info.address,
-                        weight: w,
-                    });
+                if let Some(weight) = neg_log(rate) {
+                    if max_edges_per_token == 0 || adj[u].len() < max_edges_per_token {
+                        adj[u].push(Edge {
+                            to: v,
+                            pool: info.address,
+                            weight,
+                        });
+                    } else {
+                        dropped_edges += 1;
+                    }
                 }
             }
             if let Some(rate) = marginal_exchange_rate(pool, info.token1, info.token0) {
-                if let Some(w) = neg_log(rate) {
-                    adj[v].push(Edge {
-                        to: u,
-                        pool: info.address,
-                        weight: w,
-                    });
+                if let Some(weight) = neg_log(rate) {
+                    if max_edges_per_token == 0 || adj[v].len() < max_edges_per_token {
+                        adj[v].push(Edge {
+                            to: u,
+                            pool: info.address,
+                            weight,
+                        });
+                    } else {
+                        dropped_edges += 1;
+                    }
                 }
             }
         }
 
-        TokenGraph { tokens, adj }
+        (TokenGraph { tokens, adj }, dropped_edges)
     }
 
     /// One series of Bellman–Ford rounds (≤ `rounds`, virtual-source init at 0)
@@ -935,6 +1003,36 @@ mod tests {
             pm.add_pool(p);
         }
         pm
+    }
+
+    #[test]
+    fn edge_budget_is_explicit_and_deterministic() {
+        let pm = pm_with(vec![
+            v2_pool(
+                address!("cc00000000000000000000000000000000000001"),
+                tok(1),
+                tok(2),
+                100,
+                100,
+            ),
+            v2_pool(
+                address!("cc00000000000000000000000000000000000002"),
+                tok(1),
+                tok(2),
+                1_000,
+                1_000,
+            ),
+            v2_pool(
+                address!("cc00000000000000000000000000000000000003"),
+                tok(1),
+                tok(2),
+                10_000,
+                10_000,
+            ),
+        ]);
+        let (graph, dropped) = TokenGraph::build_with_budget(&pm, 1);
+        assert!(dropped >= 2);
+        assert!(graph.adj.iter().all(|edges| edges.len() <= 1));
     }
 
     #[test]

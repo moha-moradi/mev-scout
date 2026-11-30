@@ -13,6 +13,13 @@ use crate::types::ChainName;
 
 use super::token_cache::CachedToken;
 
+#[derive(Debug, Clone, Copy)]
+pub struct TokenPrice {
+    pub usd: f64,
+    pub timestamp: u64,
+    pub source: &'static str,
+}
+
 /// DefiLlama coins-API chain prefix (shared with explorer pricing).
 pub fn llama_chain_prefix(chain: ChainName) -> &'static str {
     match chain {
@@ -119,6 +126,64 @@ pub async fn enrich_from_llama(
                 );
             }
             Err(e) => tracing::warn!("DefiLlama coins request failed: {e:#}"),
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    out
+}
+
+pub async fn fetch_token_prices(
+    chain: ChainName,
+    addresses: &[Address],
+) -> HashMap<Address, TokenPrice> {
+    let mut out = HashMap::new();
+    if addresses.is_empty() {
+        return out;
+    }
+    let prefix = llama_chain_prefix(chain);
+    let client = crate::utils::http_client(Duration::from_secs(15));
+    const CHUNK: usize = 40;
+    for chunk in addresses.chunks(CHUNK) {
+        let keys: Vec<String> = chunk.iter().map(|a| format!("{prefix}:{a:#x}")).collect();
+        let joined = keys.join(",");
+        let url = format!(
+            "https://coins.llama.fi/prices/current/{}",
+            crate::utils::urlencode(&joined)
+        );
+        let Ok(resp) = client.get(&url).send().await else {
+            continue;
+        };
+        if !resp.status().is_success() {
+            continue;
+        }
+        let Ok(json) = resp.json::<Value>().await else {
+            continue;
+        };
+        let Some(coins) = json.get("coins").and_then(Value::as_object) else {
+            continue;
+        };
+        for (key, coin) in coins {
+            let Some(address) = key
+                .strip_prefix(&format!("{prefix}:"))
+                .or_else(|| key.split(':').next_back())
+                .and_then(|value| value.parse::<Address>().ok())
+            else {
+                continue;
+            };
+            let Some(usd) = coin.get("price").and_then(Value::as_f64) else {
+                continue;
+            };
+            if !usd.is_finite() || usd < 0.0 {
+                continue;
+            }
+            out.insert(
+                address,
+                TokenPrice {
+                    usd,
+                    timestamp: coin.get("timestamp").and_then(Value::as_u64).unwrap_or(0),
+                    source: "defillama",
+                },
+            );
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }

@@ -463,6 +463,84 @@ pub enum PoolState {
 }
 
 impl PoolState {
+    pub fn from_info(info: PoolInfo) -> Option<Self> {
+        match info.dex_type {
+            DexType::UniswapV2 => Some(Self::UniswapV2(UniswapV2PoolState {
+                info,
+                reserve0: 0,
+                reserve1: 0,
+            })),
+            DexType::UniswapV3 => Some(Self::UniswapV3(UniswapV3PoolState::new(info))),
+            DexType::UniswapV4 => Some(Self::UniswapV4(UniswapV4PoolState::new(info))),
+            DexType::PancakeInfinity => {
+                Some(Self::PancakeInfinity(PancakeInfinityPoolState::new(info)))
+            }
+            DexType::Curve => Some(Self::Curve(CurvePoolState {
+                info,
+                balances: Vec::new(),
+                token_index: HashMap::new(),
+                a_coeff: 100,
+                pool_variant: CurvePoolVariant::Plain,
+                gamma: None,
+                price_scale: Vec::new(),
+                base_pool: None,
+            })),
+            DexType::Balancer => Some(Self::Balancer(BalancerPoolState {
+                pool_id: info.pool_id,
+                info,
+                balances: Vec::new(),
+                token_index: HashMap::new(),
+                weights: Vec::new(),
+                pool_variant: BalancerPoolVariant::Weighted,
+                amplification: None,
+                scaling_factors: Vec::new(),
+                bpt_index: None,
+                rate_providers: Vec::new(),
+                rate_cache: Vec::new(),
+            })),
+            DexType::TraderJoeLB => {
+                let bin_step = info.bin_step.unwrap_or(0);
+                Some(Self::TraderJoeLB(TraderJoeLBPoolState::new(
+                    info, 0, bin_step,
+                )))
+            }
+            DexType::Pendle => {
+                let pt_address = info.token0;
+                let sy_address = info.token1;
+                let mut state = PendlePoolState::new(info);
+                state.pt_address = pt_address;
+                state.sy_address = sy_address;
+                Some(Self::Pendle(state))
+            }
+            DexType::Solidly | DexType::Camelot if info.is_stable == Some(true) => {
+                let a_coeff = if info.dex_type == DexType::Solidly {
+                    200
+                } else {
+                    100
+                };
+                let token_index = HashMap::from([(info.token0, 0), (info.token1, 1)]);
+                Some(Self::Curve(CurvePoolState {
+                    info,
+                    balances: vec![0, 0],
+                    token_index,
+                    a_coeff,
+                    pool_variant: CurvePoolVariant::Plain,
+                    gamma: None,
+                    price_scale: Vec::new(),
+                    base_pool: None,
+                }))
+            }
+            DexType::Solidly | DexType::Camelot => Some(Self::UniswapV2(UniswapV2PoolState {
+                info,
+                reserve0: 0,
+                reserve1: 0,
+            })),
+            DexType::Metric => Some(Self::Metric(MetricPoolState::new(info))),
+            DexType::Fluid => Some(Self::Fluid(FluidPoolState::new(info))),
+            DexType::Unknown => None,
+        }
+    }
+
     pub fn address(&self) -> Address {
         match self {
             PoolState::UniswapV2(s) => s.info.address,

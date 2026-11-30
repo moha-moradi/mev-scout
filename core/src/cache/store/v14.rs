@@ -256,6 +256,8 @@ pub(super) fn migrate_v14_to_v15(conn: &Connection) -> anyhow::Result<()> {
     })();
     if result.is_err() {
         let _ = conn.execute_batch("ROLLBACK;");
+    } else {
+        conn.execute_batch("COMMIT;")?;
     }
     result
 }

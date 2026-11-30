@@ -1,0 +1,13 @@
+{
+  "requested_pools": 20000,
+  "built_pools": 20000,
+  "build_ms": 5031,
+  "manager_estimated_bytes": 28451968,
+  "process_heap_allocated_bytes": 34391920,
+  "budget_mb": 16,
+  "deferred_pools": 13513,
+  "remaining_pools": 6487,
+  "remaining_manager_estimated_bytes": 7536640,
+  "remaining_process_heap_allocated_bytes": 9242800,
+  "caveat": "Process heap is allocator-tracked, not OS RSS. Manager bytes are a structural estimate used by the Live guard."
+}

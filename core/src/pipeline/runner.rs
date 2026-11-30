@@ -1,8 +1,8 @@
 //! Backtest orchestration — replays blocks through revm and runs all MEV detection strategies.
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use crate::cache::SqliteStore;
+use crate::cache::{ReadinessScope, SqliteStore};
 use crate::data::{ExecutedLog, ExecutedTx, TxData};
 use crate::dex_type::DexType;
 use crate::error;
@@ -21,7 +21,8 @@ use crate::paper::sim::{
     promote_pending_seeds, push_pending_seeds, record_seeds_for_block, PendingSeed, SimSeeds,
 };
 use crate::pipeline::{BlockMode, BlockReplayStats, GasPriceDistribution};
-use crate::pool::state::{PoolInfo, PoolManager, PoolState, ScanScope, UniswapV2PoolState};
+use crate::pool::identity::PoolKey;
+use crate::pool::state::{PoolInfo, PoolManager, PoolState, ScanScope};
 use crate::replay::BlockReplayer;
 use crate::resolver::ResolvedRange;
 use crate::rpc::RpcClient;
@@ -87,7 +88,12 @@ struct BlockDetectors {
 }
 
 impl BlockDetectors {
-    fn new(block_num: u64, pool_manager: &PoolManager, tag_policy: &ArbTagPolicy) -> Self {
+    fn new(
+        block_num: u64,
+        pool_manager: &PoolManager,
+        tag_policy: &ArbTagPolicy,
+        multihop_limits: (usize, usize, usize, usize),
+    ) -> Self {
         let mut jit = JitDetector::new(block_num);
         jit.seed_pool_tick_cache(pool_manager);
         let epoch_pools = tag_policy
@@ -115,7 +121,12 @@ impl BlockDetectors {
             .collect();
         Self {
             two_hop: TwoHopArbDetector::new(block_num),
-            multi_hop: MultiHopArbDetector::new(block_num),
+            multi_hop: MultiHopArbDetector::new(block_num).with_limits(
+                multihop_limits.0,
+                multihop_limits.1,
+                multihop_limits.2,
+                multihop_limits.3,
+            ),
             jit,
             backrun: BackrunDetector::new(block_num),
             tag_policy: tag_policy.clone(),
@@ -439,6 +450,7 @@ pub struct BacktestRunner {
     pending_backrun: bool,
     pending_quote_ttl_ms: u64,
     pending_swap_min_wei: U256,
+    multihop_limits: (usize, usize, usize, usize),
 }
 
 impl BacktestRunner {
@@ -477,6 +489,7 @@ impl BacktestRunner {
             pending_backrun: false,
             pending_quote_ttl_ms: 4_000,
             pending_swap_min_wei: U256::ZERO,
+            multihop_limits: (4, 16, 64, 0),
         }
     }
 
@@ -549,6 +562,22 @@ impl BacktestRunner {
 
     /// Set minimum profit threshold (in wei) below which opportunities are filtered.
     /// Set to 0 to disable dust filtering (default).
+    pub fn with_multihop_limits(
+        mut self,
+        max_depth: usize,
+        max_negative_cycles: usize,
+        max_cycle_attempts: usize,
+        max_edges_per_token: usize,
+    ) -> Self {
+        self.multihop_limits = (
+            max_depth,
+            max_negative_cycles,
+            max_cycle_attempts,
+            max_edges_per_token,
+        );
+        self
+    }
+
     pub fn with_min_profit_wei(mut self, min_profit: u64) -> Self {
         self.min_profit_wei = min_profit;
         self
@@ -577,6 +606,15 @@ impl BacktestRunner {
     /// Current pool-state snapshot, used by the CLI to render result tables.
     pub fn pool_manager(&self) -> &PoolManager {
         &self.pool_manager
+    }
+
+    pub fn replace_pool_manager(&mut self, manager: PoolManager) {
+        self.pool_manager = manager;
+        self.opp_persistence.clear();
+        self.pending_rejections.clear();
+        self.sim_seeds.borrow_mut().clear();
+        self.pending_seeds.borrow_mut().clear();
+        *self.seeds_capped.borrow_mut() = 0;
     }
 
     /// Commit the undo log opened by [`Self::sync_block_from_logs`].
@@ -710,6 +748,7 @@ impl BacktestRunner {
             // M-06: stamping supplies funding_source, router_version and the
             // virtual sAVAX route — all three are canonical-ID inputs. Compute
             // the ID only afterwards or sim rows and realized rows disagree.
+            stamp_pool_keys(opp, &self.pool_manager);
             stamp_route_tags(opp, &self.tag_policy, facts, &self.pool_manager);
             if opp.strategy != Strategy::Backrun {
                 opp.canonical_id = if let Some(route) = &opp.savax_route {
@@ -781,6 +820,7 @@ impl BacktestRunner {
     fn stamp_and_record_pending_seeds(&self, opps: &mut [MevOpportunity]) {
         let facts = BlockTagFacts::default();
         for opp in opps.iter_mut() {
+            stamp_pool_keys(opp, &self.pool_manager);
             stamp_route_tags(opp, &self.tag_policy, &facts, &self.pool_manager);
             if opp.canonical_id.is_none() {
                 opp.canonical_id = Some(crate::types::compute_canonical_id(
@@ -1012,6 +1052,57 @@ impl BacktestRunner {
         );
     }
 
+    pub async fn init_pools_from_scopes(
+        pool_manager: &mut PoolManager,
+        rpc: &RpcClient,
+        block_num: u64,
+        cache: &SqliteStore,
+        scopes: &[ReadinessScope],
+    ) {
+        let mut seen = HashSet::new();
+        let mut loaded_pools = Vec::new();
+        for scope in scopes {
+            if !seen.insert(scope.pool_key.clone()) {
+                continue;
+            }
+            match cache.get_discovered_pool_by_key(&scope.pool_key) {
+                Ok(Some(info)) => loaded_pools.push(info),
+                Ok(None) => tracing::warn!(
+                    "readiness scope {} has no complete pool record",
+                    scope.pool_key
+                ),
+                Err(error) => tracing::warn!(
+                    "failed to load readiness scope {}: {error:#}",
+                    scope.pool_key
+                ),
+            }
+        }
+        for info in &loaded_pools {
+            let key = PoolKey::from_pool_info(cache.chain_id(), info);
+            if seen.contains(&key) && pool_manager.pool_address(&key).is_some() {
+                continue;
+            }
+            add_pool_to_manager(pool_manager, info.clone());
+        }
+        if loaded_pools.is_empty() {
+            tracing::info!("No execution-ready pools loaded from inventory");
+            return;
+        }
+        tracing::info!(
+            "Initializing {} execution-ready pool(s) at block {}",
+            loaded_pools.len(),
+            block_num
+        );
+        pool_manager
+            .init_from_rpc(rpc, block_num, Some(cache))
+            .await;
+        tracing::info!(
+            "{}/{} execution-ready pools initialized",
+            pool_manager.initialized_count(),
+            pool_manager.pool_count()
+        );
+    }
+
     /// Replay a single block and run all active MEV detection strategies.
     ///
     /// # Filtered replay
@@ -1067,8 +1158,12 @@ impl BacktestRunner {
             self.pool_manager.token_addresses().into_iter().collect();
 
         let mut all_opportunities = Vec::new();
-        let mut block_detectors =
-            BlockDetectors::new(block_num, &self.pool_manager, &self.tag_policy);
+        let mut block_detectors = BlockDetectors::new(
+            block_num,
+            &self.pool_manager,
+            &self.tag_policy,
+            self.multihop_limits,
+        );
 
         // Take ownership of pool_manager so the closure can mutate it via RefCell
         let mut pool_manager = std::mem::take(&mut self.pool_manager);
@@ -1788,118 +1883,36 @@ impl BacktestRunner {
 ///
 /// Adding a pool invalidates the cached arbitrage pairs (regenerated on
 /// next call to `arbitrage_pairs`).
-pub fn add_pool_to_manager(pool_manager: &mut PoolManager, info: PoolInfo) {
-    match info.dex_type {
-        crate::dex_type::DexType::UniswapV2 => {
-            pool_manager.add_pool(PoolState::UniswapV2(UniswapV2PoolState {
-                info,
-                reserve0: 0,
-                reserve1: 0,
-            }));
-        }
-        crate::dex_type::DexType::UniswapV3 => {
-            pool_manager.add_pool(PoolState::UniswapV3(
-                crate::pool::state::UniswapV3PoolState::new(info),
-            ));
-        }
-        crate::dex_type::DexType::UniswapV4 => {
-            pool_manager.add_pool(PoolState::UniswapV4(
-                crate::pool::state::UniswapV4PoolState::new(info),
-            ));
-        }
-        crate::dex_type::DexType::PancakeInfinity => {
-            pool_manager.add_pool(PoolState::PancakeInfinity(
-                crate::pool::state::PancakeInfinityPoolState::new(info),
-            ));
-        }
-        crate::dex_type::DexType::Curve => {
-            pool_manager.add_pool(PoolState::Curve(crate::pool::state::CurvePoolState {
-                info,
-                balances: vec![],
-                token_index: std::collections::HashMap::new(),
-                a_coeff: 100,
-                pool_variant: crate::pool::state::CurvePoolVariant::Plain,
-                gamma: None,
-                price_scale: vec![],
-                base_pool: None,
-            }));
-        }
-        crate::dex_type::DexType::Balancer => {
-            pool_manager.add_pool(PoolState::Balancer(crate::pool::state::BalancerPoolState {
-                info,
-                balances: vec![],
-                token_index: std::collections::HashMap::new(),
-                pool_id: None,
-                weights: vec![],
-                pool_variant: crate::pool::state::BalancerPoolVariant::Weighted,
-                amplification: None,
-                scaling_factors: vec![],
-                bpt_index: None,
-                rate_providers: vec![],
-                rate_cache: vec![],
-            }));
-        }
-        crate::dex_type::DexType::TraderJoeLB => {
-            let bin_step = info.bin_step.unwrap_or(0);
-            pool_manager.add_pool(PoolState::TraderJoeLB(
-                crate::pool::state::pool_types::TraderJoeLBPoolState::new(info, 0, bin_step),
-            ));
-        }
-        crate::dex_type::DexType::Pendle => {
-            pool_manager.add_pool(PoolState::Pendle(
-                crate::pool::state::pool_types::PendlePoolState::new(info),
-            ));
-        }
-        crate::dex_type::DexType::Solidly | crate::dex_type::DexType::Camelot => {
-            if info.is_stable == Some(true) {
-                // Solidly/Camelot stable pools use StableSwap invariant (A=200 for Solidly)
-                let a_coeff = if info.dex_type == crate::dex_type::DexType::Solidly {
-                    200
-                } else {
-                    100
-                };
-                pool_manager.add_pool(PoolState::Curve(crate::pool::state::CurvePoolState {
-                    info: info.clone(),
-                    balances: vec![0, 0],
-                    token_index: {
-                        let mut m = std::collections::HashMap::new();
-                        m.insert(info.token0, 0);
-                        m.insert(info.token1, 1);
-                        m
-                    },
-                    a_coeff,
-                    pool_variant: crate::pool::state::CurvePoolVariant::Plain,
-                    gamma: None,
-                    price_scale: vec![],
-                    base_pool: None,
-                }));
-            } else {
-                pool_manager.add_pool(PoolState::UniswapV2(UniswapV2PoolState {
-                    info,
-                    reserve0: 0,
-                    reserve1: 0,
-                }));
+fn stamp_pool_keys(opp: &mut MevOpportunity, pool_manager: &PoolManager) {
+    let mut keys = Vec::new();
+    if let Some(path) = &opp.path {
+        for address in path {
+            if let Some(key) = pool_manager.pool_key(address) {
+                keys.push(key.to_string());
             }
         }
-        crate::dex_type::DexType::Metric => {
-            pool_manager.add_pool(PoolState::Metric(
-                crate::pool::state::pool_types::MetricPoolState::new(info),
-            ));
-        }
-        crate::dex_type::DexType::Fluid => {
-            pool_manager.add_pool(PoolState::Fluid(
-                crate::pool::state::pool_types::FluidPoolState::new(info),
-            ));
-        }
-        crate::dex_type::DexType::Unknown => {
-            // Fail-closed: a pool whose family was never established cannot be
-            // quoted. Keeping it out of the manager beats guessing V2 maths.
-            tracing::warn!(
-                pool = %info.address,
-                "skipping pool with unknown DEX family (fail-closed)"
-            );
+    } else {
+        for address in [opp.pool_a, opp.pool_b] {
+            if let Some(key) = pool_manager.pool_key(&address) {
+                keys.push(key.to_string());
+            }
         }
     }
+    if !keys.is_empty() {
+        opp.pool_keys = Some(keys);
+    }
+}
+
+pub fn add_pool_to_manager(pool_manager: &mut PoolManager, info: PoolInfo) {
+    let address = info.address;
+    let Some(state) = PoolState::from_info(info) else {
+        tracing::warn!(
+            pool = %address,
+            "skipping pool with unknown DEX family (fail-closed)"
+        );
+        return;
+    };
+    pool_manager.add_pool(state);
 }
 
 #[cfg(test)]

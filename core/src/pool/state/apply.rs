@@ -139,12 +139,25 @@ impl PoolManager {
             if log.topics.is_empty() {
                 continue;
             }
-            if !self.known_set.contains(&log.address) {
+            let target = if self.pools.contains_key(&log.address) {
+                Some(log.address)
+            } else {
+                self.singleton_pool_for_log(log)
+            };
+            let Some(target) = target else {
                 continue;
-            }
+            };
+            let mut routed_log;
+            let log = if target == log.address {
+                log
+            } else {
+                routed_log = log.clone();
+                routed_log.address = target;
+                &routed_log
+            };
             // Any event on a tracked pool (swap, sync, mint, burn, …) may change
             // its pricing state — mark dirty before decoding.
-            self.dirty_pools.insert(log.address);
+            self.dirty_pools.insert(target);
             let topic0 = log.topics[0];
 
             // V2 Swap (also Solidly-family pools: identical four-amount data
@@ -158,8 +171,11 @@ impl PoolManager {
                 self.process_v2_sync_log(log);
                 continue;
             }
-            // V3 Swap
-            if topic0 == decoders::V3_SWAP_TOPIC {
+            // V3/V4/Infinity Swap
+            if topic0 == decoders::V3_SWAP_TOPIC
+                || topic0 == *decoders::V4_SWAP_TOPIC
+                || topic0 == *decoders::INF_CL_SWAP_TOPIC
+            {
                 self.process_v3_swap_log(log);
                 continue;
             }
@@ -208,6 +224,26 @@ impl PoolManager {
         }
     }
 
+    fn singleton_pool_for_log(&self, log: &ExecutedLog) -> Option<Address> {
+        self.pools.iter().find_map(|(address, state)| {
+            let (emitter, pool_id) = match state {
+                PoolState::UniswapV4(v4) => (v4.info.factory, v4.info.pool_id),
+                PoolState::PancakeInfinity(infinity) => {
+                    (infinity.info.factory, infinity.info.pool_id)
+                }
+                PoolState::Balancer(balancer) => (
+                    balancer.info.factory,
+                    balancer.pool_id.or(balancer.info.pool_id),
+                ),
+                _ => return None,
+            };
+            let pool_id = pool_id?;
+            (emitter == Some(log.address)
+                && log.topics.iter().any(|topic| topic.as_slice() == pool_id))
+            .then_some(*address)
+        })
+    }
+
     fn process_v2_swap_log(&mut self, log: &ExecutedLog) {
         if !self.pools.contains_key(&log.address) {
             return;
@@ -238,7 +274,11 @@ impl PoolManager {
         if !self.pools.contains_key(&log.address) {
             return;
         }
-        if let Some(decoded) = decoders::decode_v3_swap(log) {
+        if let Some(decoded) = if log.topics[0] == decoders::V3_SWAP_TOPIC {
+            decoders::decode_v3_swap(log)
+        } else {
+            decoders::decode_singleton_swap(log)
+        } {
             self.apply_v3_swap(
                 &log.address,
                 decoded.sqrt_price_x96,

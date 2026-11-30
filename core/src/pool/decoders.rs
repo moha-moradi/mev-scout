@@ -9,9 +9,10 @@ use crate::utils::u128_from_be_bytes;
 
 pub use crate::chain::events::{
     BALANCER_SWAP_TOPIC, CURVE_TOKEN_EXCHANGE_TOPIC, CURVE_V2_TOKEN_EXCHANGE_TOPIC,
-    FLUID_SWAP_TOPIC, METRIC_SWAP_TOPIC, PENDLE_MARKET_SWAP_TOPIC as PENDLE_SWAP_TOPIC,
-    SOLIDLY_SWAP_TOPIC, TRADER_JOE_LB_SWAP_TOPIC as LB_SWAP_TOPIC, V3_BURN_TOPIC, V3_MINT_TOPIC,
-    V3_SWAP_TOPIC,
+    FLUID_SWAP_TOPIC, INF_CL_SWAP_TOPIC, METRIC_SWAP_TOPIC,
+    PENDLE_MARKET_SWAP_TOPIC as PENDLE_SWAP_TOPIC, SOLIDLY_SWAP_TOPIC,
+    TRADER_JOE_LB_SWAP_TOPIC as LB_SWAP_TOPIC, V3_BURN_TOPIC, V3_MINT_TOPIC, V3_SWAP_TOPIC,
+    V4_SWAP_TOPIC,
 };
 
 /// LFJ / Pharaoh LB: `DepositedToBins(address,address,uint256[],bytes32[])`.
@@ -61,10 +62,22 @@ pub struct BalancerSwapDecoded {
 
 /// Attempt to decode a V3 Swap event from an executed log.
 pub fn decode_v3_swap(log: &ExecutedLog) -> Option<V3SwapDecoded> {
-    if log.topics.is_empty() || log.topics[0] != V3_SWAP_TOPIC {
+    if log.topics.first() != Some(&V3_SWAP_TOPIC) {
         return None;
     }
-    // topics: sender, recipient
+    decode_cl_swap(log)
+}
+
+/// Decode a V4 or Infinity singleton Swap event from an executed log.
+pub fn decode_singleton_swap(log: &ExecutedLog) -> Option<V3SwapDecoded> {
+    if !matches!(log.topics.first(), Some(topic) if *topic == *V4_SWAP_TOPIC || *topic == *INF_CL_SWAP_TOPIC)
+    {
+        return None;
+    }
+    decode_cl_swap(log)
+}
+
+fn decode_cl_swap(log: &ExecutedLog) -> Option<V3SwapDecoded> {
     // data: int256 amount0 (32), int256 amount1 (32), uint160 sqrtPriceX96 (32),
     //       uint128 liquidity (32), int24 tick (32)
     if log.data.len() < 160 {

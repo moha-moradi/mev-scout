@@ -74,6 +74,9 @@ pub struct MevOpportunity {
     pub pool_a: Address,
     /// Pool involved in the second swap
     pub pool_b: Address,
+    /// Canonical pool identities for the route; legacy addresses remain above.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool_keys: Option<Vec<String>>,
     /// Token being arbitraged (input token)
     pub token_in: Address,
     /// Token received as output
@@ -348,6 +351,7 @@ impl MevOpportunity {
             strategy,
             pool_a,
             pool_b: Address::ZERO,
+            pool_keys: None,
             token_in: Address::ZERO,
             token_out: Address::ZERO,
             input_amount: U256::ZERO,

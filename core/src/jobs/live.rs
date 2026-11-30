@@ -442,10 +442,14 @@ struct LiveContext<'a> {
     rpc: RpcClient,
     provider_configs: Vec<ProviderConfig>,
     cache: SqliteStore,
+    inventory_cache: SqliteStore,
+    registry_revision: u64,
     pool_addresses: Vec<Address>,
     progress: &'a dyn JobProgress,
     runner: BacktestRunner,
     tip: u64,
+    last_discovery_block: u64,
+    last_discovery_at: Instant,
     /// Stable for the whole session. One-shot is a single pass and generates
     /// one id; the loop reuses this for every pass.
     session_run_id: String,
@@ -509,6 +513,10 @@ impl<'a> LiveContext<'a> {
     ) -> anyhow::Result<LiveContext<'a>> {
         let chain_name = validation.chain_name;
         let cache = SqliteStore::open_with_chain_id(
+            config.effective_db_path(&chain_name),
+            chain_name.chain_id(),
+        )?;
+        let inventory_cache = SqliteStore::open_read_only_with_chain_id(
             config.effective_db_path(&chain_name),
             chain_name.chain_id(),
         )?;
@@ -628,8 +636,9 @@ impl<'a> LiveContext<'a> {
             savax_rate_wad: None,
         };
 
-        let mut pool_manager = PoolManager::new();
+        let mut pool_manager = PoolManager::new().with_chain_id(chain_name.chain_id());
         pool_manager.set_max_pairs_per_token(config.backtest.max_pairs_per_token);
+        pool_manager.set_max_graph_edges(config.live.max_graph_edges);
         pool_manager.set_tax_quoting(config.live.fot_quote);
         pool_manager.set_concurrency_limit(provider_configs.len() as u32);
         pool_manager.use_latest();
@@ -640,16 +649,40 @@ impl<'a> LiveContext<'a> {
             pool_manager = pool_manager.with_wrapped_native(native_addr);
         }
         if !validation.strategies.is_empty() {
+            let mut execution_scopes = inventory_cache.execution_ready_scopes()?;
+            if config.live.max_live_pools > 0 && execution_scopes.len() > config.live.max_live_pools
+            {
+                let deferred = execution_scopes.len() - config.live.max_live_pools;
+                execution_scopes.truncate(config.live.max_live_pools);
+                progress.log(&format!("Live pool budget deferred {deferred} scope(s)"));
+            }
             progress.emit(ProgressEvent::stage("pool_init"));
-            BacktestRunner::init_pools(
+            BacktestRunner::init_pools_from_scopes(
                 &mut pool_manager,
                 &rpc,
                 tip.saturating_sub(1),
-                Some(&cache),
+                &inventory_cache,
+                &execution_scopes,
             )
             .await;
+            let memory_deferred = if config.live.max_manager_memory_mb > 0 {
+                pool_manager.enforce_memory_budget(
+                    config
+                        .live
+                        .max_manager_memory_mb
+                        .saturating_mul(1024 * 1024),
+                )
+            } else {
+                0
+            };
+            if memory_deferred > 0 {
+                progress.log(&format!(
+                    "Live memory budget deferred {memory_deferred} pool(s)"
+                ));
+            }
         }
 
+        let registry_revision = inventory_cache.registry_revision();
         let replayer = BlockReplayer::new(
             tokio::runtime::Handle::current(),
             cache.clone(),
@@ -657,6 +690,12 @@ impl<'a> LiveContext<'a> {
             validation.chain_config.chain_id,
         );
         let runner = BacktestRunner::new(replayer, pool_manager, gas_config)
+            .with_multihop_limits(
+                config.live.max_multihop_depth,
+                config.live.max_negative_cycles,
+                config.live.max_cycle_attempts,
+                config.live.max_multihop_edges_per_token,
+            )
             .with_capture_pending(config.backtest.capture_pending || gate.pending_backrun)
             .with_pending_backrun(
                 gate.pending_backrun,
@@ -679,10 +718,14 @@ impl<'a> LiveContext<'a> {
             rpc,
             provider_configs,
             cache,
+            inventory_cache,
+            registry_revision,
             pool_addresses,
             progress,
             runner,
             tip,
+            last_discovery_block: tip,
+            last_discovery_at: Instant::now(),
             session_run_id: format!("live_{}", epoch_secs()),
             scanned_span: None,
             policy: ledger.policy,
@@ -706,6 +749,106 @@ impl<'a> LiveContext<'a> {
                 ..Default::default()
             },
         })
+    }
+
+    async fn refresh_discovery(&mut self, head: u64) -> anyhow::Result<()> {
+        if head <= self.last_discovery_block
+            || self.last_discovery_at.elapsed()
+                < Duration::from_millis(self.config.live.discovery_cadence_ms)
+        {
+            return Ok(());
+        }
+        let max_blocks = self.config.discover.continuous_max_blocks_per_tick.max(1);
+        let from = self.last_discovery_block.saturating_add(1);
+        let to = head.min(from.saturating_add(max_blocks.saturating_sub(1)));
+        let mut config = self.config.clone();
+        config.from_block = Some(from);
+        config.to_block = Some(to);
+        let mut opts = crate::jobs::discover::DiscoverOpts::from_config(&config);
+        opts.source = if self.config.discover.source == "receipts" {
+            "receipts".to_string()
+        } else {
+            "onchain".to_string()
+        };
+        opts.continuous = false;
+        opts.incremental = false;
+        opts.min_tvl = None;
+        opts.max_pools = 0;
+        opts.health_check = false;
+        opts.validate_onchain = true;
+        let outcome = crate::jobs::discover::job_discover(&config, &opts, self.progress).await?;
+        self.last_discovery_block = to;
+        self.last_discovery_at = Instant::now();
+        self.progress.log(&format!(
+            "Continuous discovery: committed window {from}-{to} ({} pool(s))",
+            outcome.pools_found
+        ));
+        Ok(())
+    }
+
+    async fn refresh_registry(&mut self, block: u64) -> anyhow::Result<()> {
+        let revision = self.inventory_cache.registry_revision();
+        if revision == self.registry_revision {
+            return Ok(());
+        }
+        let mut scopes = self.inventory_cache.execution_ready_scopes()?;
+        let max_live_pools = self.config.live.max_live_pools;
+        let deferred = if max_live_pools > 0 && scopes.len() > max_live_pools {
+            let deferred = scopes.len() - max_live_pools;
+            scopes.truncate(max_live_pools);
+            deferred
+        } else {
+            0
+        };
+        let mut staged = self.runner.pool_manager().clone();
+        staged.retain_pools(|_| false);
+        let rpc_before = self.rpc.metrics_snapshot();
+        let refresh = async {
+            BacktestRunner::init_pools_from_scopes(
+                &mut staged,
+                &self.rpc,
+                block,
+                &self.inventory_cache,
+                &scopes,
+            )
+            .await;
+            anyhow::Ok(())
+        };
+        tokio::time::timeout(
+            Duration::from_millis(self.config.live.registry_refresh_timeout_ms),
+            refresh,
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("registry refresh timed out"))??;
+        let rpc_after = self.rpc.metrics_snapshot();
+        let rpc_calls = rpc_after.requests.saturating_sub(rpc_before.requests);
+        if self.config.live.max_rpc_calls_per_refresh > 0
+            && rpc_calls > self.config.live.max_rpc_calls_per_refresh as u64
+        {
+            anyhow::bail!(
+                "registry refresh used {rpc_calls} RPC attempts, budget is {}",
+                self.config.live.max_rpc_calls_per_refresh
+            );
+        }
+        let memory_deferred = if self.config.live.max_manager_memory_mb > 0 {
+            staged.enforce_memory_budget(
+                self.config
+                    .live
+                    .max_manager_memory_mb
+                    .saturating_mul(1024 * 1024),
+            )
+        } else {
+            0
+        };
+        let initialized = staged.initialized_count();
+        let total = staged.pool_count();
+        self.runner.replace_pool_manager(staged);
+        self.pool_addresses = self.runner.pool_manager().pool_addresses();
+        self.registry_revision = self.inventory_cache.registry_revision();
+        self.progress.log(&format!(
+            "Registry revision {revision}: {initialized}/{total} execution-ready pool(s) initialized; {deferred} deferred by max_live_pools; {memory_deferred} deferred by memory budget; {rpc_calls} RPC attempts"
+        ));
+        Ok(())
     }
 
     /// Refresh the sAVAX exchange rate at most once per hour and hand it to
@@ -1911,6 +2054,20 @@ async fn run_loop(
         else {
             continue;
         };
+
+        if let Err(error) = ctx.refresh_discovery(current_tip).await {
+            tracing::warn!("continuous discovery tick failed; cursor remains retryable: {error:#}");
+            ctx.progress
+                .log(&format!("Continuous discovery deferred: {error:#}"));
+        }
+        if let Err(error) = ctx.refresh_registry(current_tip.saturating_sub(1)).await {
+            tracing::warn!(
+                "registry refresh failed; keeping last good manager generation: {error:#}"
+            );
+            ctx.progress.log(&format!(
+                "Registry refresh deferred; keeping last good pool generation: {error:#}"
+            ));
+        }
 
         if current_tip <= last_block {
             continue;
