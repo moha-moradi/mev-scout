@@ -959,6 +959,49 @@ fn admission_budget_deferrals_and_suspensions_have_durable_reasons() {
 }
 
 #[test]
+fn drained_verdict_stales_probes_and_suspends_readiness_without_deletion() {
+    let path = temp_db("drained");
+    let store = SqliteStore::open_with_chain_id(&path, 43114).unwrap();
+    let pool = test_pool(
+        address!("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaad"),
+        DexType::UniswapV2,
+    );
+    let key = seed_pool(&store, &pool, "onchain");
+    let obs = seed_observation(&store, &key);
+    store
+        .record_validation_evidence(&fully_capable_evidence(&key, obs))
+        .unwrap();
+    store.record_quote_probe(&probe(&key, 500)).unwrap();
+    store.refresh_quote_probe_freshness(500, 0).unwrap();
+    assert_eq!(store.quoteable_pool_keys().unwrap(), vec![key.to_string()]);
+    let revision_before = status(&store, &key).status_revision;
+
+    // Drained verdict: probes become stale, readiness suspends, rows stay.
+    assert_eq!(store.mark_pool_probes_stale(&key).unwrap(), 1);
+    assert!(store.quoteable_pool_keys().unwrap().is_empty());
+    assert!(store.simulation_ready_pool_keys().unwrap().is_empty());
+    assert_eq!(store.list_discovered_pools().unwrap().len(), 1);
+    let after = status(&store, &key);
+    assert!(!after.quoteable);
+    assert!(after.status_revision > revision_before);
+    let conn = Connection::open(&path).unwrap();
+    let probe_state: String = conn
+        .query_row(
+            "SELECT state FROM pool_quote_probe WHERE pool_key=?1",
+            params![key.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(probe_state, "stale", "evidence retained, not deleted");
+    drop(conn);
+
+    // Fresh verification revives the pool.
+    store.record_quote_probe(&probe(&key, 600)).unwrap();
+    store.refresh_quote_probe_freshness(600, 0).unwrap();
+    assert_eq!(store.quoteable_pool_keys().unwrap(), vec![key.to_string()]);
+}
+
+#[test]
 fn v17_live_deferrals_are_durable_and_read_only_safe() {
     let path = temp_db("live-deferrals");
     let store = SqliteStore::open_with_chain_id(&path, 43114).unwrap();

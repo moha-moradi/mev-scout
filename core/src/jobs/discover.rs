@@ -815,6 +815,7 @@ async fn run_continuous_discovery(
                 opts.rpc_concurrency,
                 &token_prices,
                 &token_cache,
+                &HashSet::new(),
                 progress,
             )
             .await
@@ -1321,6 +1322,7 @@ async fn validate_discovered_universe(
     rpc_concurrency: usize,
     token_prices: &HashMap<Address, TokenPrice>,
     token_cache: &TokenCache,
+    drained: &HashSet<Address>,
     progress: &dyn JobProgress,
 ) -> anyhow::Result<()> {
     if pools.is_empty() {
@@ -1334,6 +1336,7 @@ async fn validate_discovered_universe(
         .unwrap_or(0);
     let mut verified = 0usize;
     let mut probes = Vec::new();
+    let mut drained_keys = Vec::new();
     let mut stream = futures::stream::iter(pools.iter())
         .map(|pool| {
             let rpc = rpc.clone();
@@ -1346,6 +1349,19 @@ async fn validate_discovered_universe(
                 };
                 let mut outcome = validate_pool(&rpc, pool, block, hash.clone()).await;
                 let verified_this = outcome.state == crate::cache::ValidationState::Verified;
+                let is_drained = drained.contains(&pool.address);
+                if is_drained {
+                    outcome.metrics.push(ObservedMetric {
+                        metric: "health_verdict",
+                        value: Some(0.0),
+                        value_text: Some("drained".to_string()),
+                        block_number: Some(block),
+                        source: "onchain",
+                        provenance: Some(
+                            "health probe reported zero reserves/liquidity".to_string(),
+                        ),
+                    });
+                }
                 let recent_creation = pool.creation_block >= window_from;
                 outcome.metrics.push(ObservedMetric {
                     metric: "recent_creation",
@@ -1431,31 +1447,45 @@ async fn validate_discovered_universe(
                     state,
                     verified_this,
                     scope,
+                    is_drained,
                 )))
             }
         })
         .buffer_unordered(rpc_concurrency);
     while let Some(result) = stream.next().await {
-        if let Some((key, observation_id, outcome, state, verified_this, scope)) = result? {
+        if let Some((key, observation_id, outcome, state, verified_this, scope, is_drained)) =
+            result?
+        {
             if let Some(state) = state.as_ref() {
-                for amount in quote_probe_amounts {
-                    probes.extend(quote_probes_from_state(
-                        chain_id,
-                        state,
-                        *amount as u128,
-                        block,
-                        hash.clone(),
-                        scope,
-                    ));
+                if !is_drained {
+                    for amount in quote_probe_amounts {
+                        probes.extend(quote_probes_from_state(
+                            chain_id,
+                            state,
+                            *amount as u128,
+                            block,
+                            hash.clone(),
+                            scope,
+                        ));
+                    }
                 }
             }
-            let evidence = outcome.into_evidence(key, observation_id);
+            let evidence = outcome.into_evidence(key.clone(), observation_id);
             cache.record_validation_evidence(&evidence)?;
+            if is_drained {
+                drained_keys.push(key);
+            }
             verified += usize::from(verified_this);
         }
     }
     cache.record_quote_probes(&probes)?;
     cache.refresh_quote_probe_freshness(block, quote_max_lag_blocks)?;
+    // Drained verdicts suspend tradability after the freshness pass (which
+    // would otherwise revive the staled probes). Master rows and evidence are
+    // retained; a later fresh verification revives the pool.
+    for key in &drained_keys {
+        cache.mark_pool_probes_stale(key)?;
+    }
     cache.admit_execution_scopes(0)?;
     let quoteable = cache.quoteable_pool_keys()?.len();
     let simulation_ready = cache.simulation_ready_pool_keys()?.len();
@@ -1773,6 +1803,7 @@ pub async fn job_discover(
             opts.rpc_concurrency,
             &token_prices,
             &token_cache,
+            &HashSet::new(),
             progress,
         )
         .await?;
@@ -2070,6 +2101,7 @@ pub async fn job_discover(
     // Stage 4: health probes inform validation evidence but never remove a
     // pool from Master Inventory. Zero-liquidity, paused, and stale pools stay
     // persisted with suspended readiness so they can be revived by later scans.
+    let mut drained_addresses: HashSet<Address> = HashSet::new();
     if health_check && !pools.is_empty() {
         let before = pools.len();
         let (checked, removed) = crate::pool::discovery::health_check_pools(
@@ -2079,6 +2111,12 @@ pub async fn job_discover(
             chain_config.balancer_vault,
         )
         .await;
+        let alive: HashSet<Address> = checked.iter().map(|pool| pool.address).collect();
+        drained_addresses = pools
+            .iter()
+            .filter(|pool| !alive.contains(&pool.address))
+            .map(|pool| pool.address)
+            .collect();
         progress.log(&format!(
             "Health check: {removed} of {before} pool(s) report drained/paused; all retained in Master Inventory ({} probed)",
             checked.len()
@@ -2157,6 +2195,7 @@ pub async fn job_discover(
             opts.rpc_concurrency,
             &token_prices,
             &token_cache,
+            &drained_addresses,
             progress,
         )
         .await
@@ -3033,6 +3072,7 @@ mod tests {
             2,
             &HashMap::new(),
             &TokenCache::default(),
+            &HashSet::new(),
             &NoopProgress,
         )
         .await
@@ -3103,6 +3143,7 @@ mod tests {
             2,
             &HashMap::new(),
             &TokenCache::default(),
+            &HashSet::new(),
             &NoopProgress,
         )
         .await
@@ -3111,5 +3152,183 @@ mod tests {
         assert_eq!(dead_status.validation_state, "rejected");
         assert!(!dead_status.quoteable);
         assert_eq!(cache.list_discovered_pools().unwrap().len(), 2);
+    }
+
+    /// A drained health verdict must suspend readiness (stale probes, no
+    /// execution admission) while retaining the Master row and all evidence.
+    #[tokio::test]
+    async fn drained_health_verdict_suspends_readiness_but_retains_master() {
+        use crate::cache::{CapabilityEvidence, MetricEvidence, QuoteProbe, ValidationEvidence};
+        use crate::progress::NoopProgress;
+        use serde_json::{json, Value};
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let t0 = address!("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let t1 = address!("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+        let word = |addr: Address| {
+            let mut w = [0u8; 32];
+            w[12..].copy_from_slice(addr.as_slice());
+            format!("0x{}", alloy::primitives::hex::encode(w))
+        };
+        // Zero reserves: identity reads succeed, liquidity is drained.
+        let zero_reserves = {
+            let mut data = Vec::new();
+            for value in [0u128, 0u128, 1u128] {
+                data.extend_from_slice(&alloy::primitives::U256::from(value).to_be_bytes::<32>());
+            }
+            format!("0x{}", alloy::primitives::hex::encode(data))
+        };
+        let server = MockServer::start().await;
+        let (reserves, word_t0, word_t1) = (zero_reserves, word(t0), word(t1));
+        Mock::given(method("POST"))
+            .respond_with(move |request: &wiremock::Request| {
+                let call: Value = serde_json::from_slice(&request.body).unwrap();
+                let id = call["id"].clone();
+                let result = match call["method"].as_str().unwrap_or("") {
+                    "eth_getCode" => json!("0x6080604052"),
+                    "eth_call" => {
+                        let data = call["params"][0]["input"].as_str().unwrap_or("");
+                        if data.starts_with("0x0dfe1681") {
+                            json!(word_t0)
+                        } else if data.starts_with("0xd21220a7") {
+                            json!(word_t1)
+                        } else if data.starts_with("0x0902f1ac") {
+                            json!(reserves)
+                        } else {
+                            json!("0x")
+                        }
+                    }
+                    _ => json!("0x"),
+                };
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": result,
+                }))
+            })
+            .mount(&server)
+            .await;
+        let rpc = RpcClient::from_urls(&[&server.uri()], 43114).unwrap();
+
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "mev_scout_drained_verdict_{}_{nonce}.sqlite",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let cache = SqliteStore::open_with_chain_id(&path, 43114).unwrap();
+        let pool = DiscoveredPool::new(
+            address!("1111111111111111111111111111111111111111"),
+            t0,
+            t1,
+            30,
+            DexType::UniswapV2,
+            100,
+        );
+        cache
+            .record_discovered_pool(&pool, "discovery", "factory_scan", "onchain", Some(500))
+            .unwrap();
+        let key = PoolKey::from_pool_info(43114, &pool.clone().into());
+        let obs = cache.latest_observation_id(&key).unwrap().unwrap();
+
+        // Seed a fully execution-ready pool with a fresh probe and admission.
+        let caps: Vec<CapabilityEvidence> =
+            ["state_init", "quote_math", "swap_replay", "execution"]
+                .into_iter()
+                .map(|capability| CapabilityEvidence {
+                    pool_key: key.clone(),
+                    capability,
+                    scope: "amm_v2",
+                    state: CapabilityState::Verified,
+                    evidence_observation_id: Some(obs),
+                    block_number: Some(500),
+                    reason: None,
+                })
+                .collect();
+        cache
+            .record_validation_evidence(&ValidationEvidence {
+                pool_key: key.clone(),
+                state: crate::cache::ValidationState::Verified,
+                reason: Some("seed".to_string()),
+                observation_id: Some(obs),
+                block_number: Some(500),
+                block_hash: Some("0xabc".to_string()),
+                capabilities: caps,
+                metrics: vec![MetricEvidence {
+                    observation_id: obs,
+                    metric: "reserve0",
+                    value: Some(1.0),
+                    value_text: Some("1".to_string()),
+                    block_number: Some(500),
+                    source: "onchain",
+                    provenance: Some("getReserves()".to_string()),
+                }],
+            })
+            .unwrap();
+        cache
+            .record_quote_probe(&QuoteProbe {
+                pool_key: key.clone(),
+                scope: "amm_v2".to_string(),
+                direction: "token0->token1".to_string(),
+                amount_in: "1000".to_string(),
+                amount_out: "990".to_string(),
+                slippage_bps: 0,
+                block_number: 500,
+                block_hash: Some("0xdef".to_string()),
+                capability: "quote_math".to_string(),
+            })
+            .unwrap();
+        cache.refresh_quote_probe_freshness(500, 0).unwrap();
+        cache.admit_execution_scopes(0).unwrap();
+        assert_eq!(cache.execution_ready_pool_keys().unwrap(), vec![key.to_string()]);
+
+        let mut drained = HashSet::new();
+        drained.insert(pool.address);
+        validate_discovered_universe(
+            &rpc,
+            &cache,
+            &[pool],
+            500,
+            500,
+            Some("0xabc"),
+            None,
+            &VenueRouters::default(),
+            &[1_000_000],
+            0,
+            3600,
+            2,
+            &HashMap::new(),
+            &TokenCache::default(),
+            &drained,
+            &NoopProgress,
+        )
+        .await
+        .unwrap();
+
+        // Readiness suspended, Master row and evidence retained.
+        let status = cache.pool_stage4_status(&key).unwrap().unwrap();
+        assert!(!status.quoteable);
+        assert!(!status.execution_ready);
+        assert!(cache.execution_ready_pool_keys().unwrap().is_empty());
+        assert_eq!(cache.list_discovered_pools().unwrap().len(), 1);
+        let conn = cache.raw_connection_for_test();
+        let (verdict, probe_state): (String, String) = conn
+            .query_row(
+                "SELECT m.value_text,
+                        (SELECT state FROM pool_quote_probe WHERE pool_key = ?1 LIMIT 1)
+                 FROM observation_metric m
+                 JOIN pool_observation o ON o.id = m.observation_id
+                 WHERE o.pool_key = ?1 AND m.metric = 'health_verdict'
+                 ORDER BY m.observed_at DESC LIMIT 1",
+                rusqlite::params![key.to_string()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(verdict, "drained");
+        assert_eq!(probe_state, "stale");
     }
 }

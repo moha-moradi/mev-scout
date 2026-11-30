@@ -460,6 +460,32 @@ impl super::SqliteStore {
         Ok(fresh)
     }
 
+    /// Suspend one pool's tradability after a drained/health verdict: its
+    /// valid/fresh probes become stale (evidence retained, never deleted) and
+    /// readiness/admissions recompute. A later fresh probe revives the pool.
+    pub fn mark_pool_probes_stale(&self, pool_key: &PoolKey) -> anyhow::Result<usize> {
+        let conn = self.conn();
+        conn.execute_batch("BEGIN IMMEDIATE;")?;
+        let result = (|| -> anyhow::Result<usize> {
+            let staled = conn.execute(
+                "UPDATE pool_quote_probe SET state = 'stale'
+                 WHERE pool_key = ?1 AND state IN ('valid', 'fresh')
+                   AND orphaned_at IS NULL",
+                params![pool_key.to_string()],
+            )?;
+            Ok(staled)
+        })();
+        if result.is_err() {
+            let _ = conn.execute_batch("ROLLBACK;");
+        } else {
+            conn.execute_batch("COMMIT;")?;
+        }
+        drop(conn);
+        let staled = result?;
+        self.recompute_readiness(pool_key)?;
+        Ok(staled)
+    }
+
     /// Orphan quote probes above a reorg ancestor while retaining all evidence.
     pub fn orphan_quote_probes_after_block(&self, ancestor_block: u64) -> anyhow::Result<usize> {
         let conn = self.conn();
