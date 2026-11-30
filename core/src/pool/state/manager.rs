@@ -126,6 +126,10 @@ pub struct PoolManager {
     /// being processed; replaces the old "deep-clone the whole manager per
     /// block" checkpoint with pre-state captures of only the touched pools.
     undo: Option<UndoLog>,
+    /// Monotone manager generation. Each atomic Live refresh applies exactly
+    /// one new generation; caches derived from an older generation (pair
+    /// graph, detector seeds) must never be reused across a bump.
+    generation: u64,
 }
 
 /// Pre-mutation state recorded for a single block (see
@@ -174,7 +178,21 @@ impl PoolManager {
             concurrency_limit: 1,
             use_latest: false,
             undo: None,
+            generation: 0,
         }
+    }
+
+    /// Current manager generation (0 = never refreshed).
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Stamp a new generation and invalidate every generation-derived cache.
+    /// Called once per atomic refresh apply, never per pool.
+    pub fn set_generation(&mut self, generation: u64) {
+        self.generation = generation;
+        *self.pairs_cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.dirty_pools.clear();
     }
 
     /// Start recording an undo log for the current block.
@@ -1035,6 +1053,7 @@ impl Clone for PoolManager {
             concurrency_limit: self.concurrency_limit,
             use_latest: self.use_latest,
             undo: None,
+            generation: self.generation,
         }
     }
 }
@@ -1513,5 +1532,86 @@ mod manager_tests {
         let mut pm = fixture();
         pm.undo();
         assert!(pm.get(&POOL).is_some());
+    }
+
+    #[test]
+    fn generation_bump_invalidates_generation_derived_caches() {
+        let mut pm = PoolManager::new().with_chain_id(43114);
+        for address in [Address::repeat_byte(0x71), Address::repeat_byte(0x72)] {
+            pm.add_pool(PoolState::UniswapV2(UniswapV2PoolState {
+                info: PoolInfo {
+                    address,
+                    token0: T_IN,
+                    token1: T_OUT,
+                    fee: 30,
+                    dex_type: crate::dex_type::DexType::UniswapV2,
+                    ..Default::default()
+                },
+                reserve0: 1_000_000,
+                reserve1: 1_000_000,
+            }));
+        }
+        assert_eq!(pm.generation(), 0);
+        let pairs = pm.arbitrage_pairs();
+        assert!(!pairs.is_empty());
+        assert!(pm.pairs_cache.lock().unwrap().is_some());
+        pm.mark_dirty_pool(Address::repeat_byte(0x71));
+
+        // A new generation must never reuse the previous pair graph or
+        // dirty-pool tracking.
+        pm.set_generation(1);
+        assert_eq!(pm.generation(), 1);
+        assert!(pm.pairs_cache.lock().unwrap().is_none());
+        assert_eq!(pm.dirty_pool_count(), 0);
+        let recomputed = pm.arbitrage_pairs();
+        assert_eq!(recomputed.len(), pairs.len());
+
+        // Clones carry the generation; a staged refresh bumps it exactly once.
+        let mut staged = pm.clone();
+        assert_eq!(staged.generation(), 1);
+        staged.set_generation(pm.generation() + 1);
+        assert_eq!(staged.generation(), 2);
+        assert_eq!(pm.generation(), 1, "source generation is untouched");
+    }
+
+    #[test]
+    fn large_universe_pair_graph_respects_budgets_and_generation_invalidation() {
+        let mut pm = PoolManager::new().with_chain_id(43114);
+        pm.set_max_pairs_per_token(25);
+        // 300 pools sharing one token pair: the per-token budget must bound
+        // the graph instead of silently enumerating every combination.
+        for i in 0..300u16 {
+            let mut bytes = [0u8; 20];
+            bytes[18..].copy_from_slice(&i.to_be_bytes());
+            bytes[0] = 0x80;
+            pm.add_pool(PoolState::UniswapV2(UniswapV2PoolState {
+                info: PoolInfo {
+                    address: Address::from(bytes),
+                    token0: T_IN,
+                    token1: T_OUT,
+                    fee: 30,
+                    dex_type: crate::dex_type::DexType::UniswapV2,
+                    ..Default::default()
+                },
+                reserve0: 1_000_000,
+                reserve1: 1_000_000,
+            }));
+        }
+        assert_eq!(pm.pool_count(), 300);
+        let pairs = pm.arbitrage_pairs();
+        assert!(!pairs.is_empty());
+        // Each token keeps at most 25 pools; pairs come from the retained
+        // subset only (25 * 24 / 2 per shared token, two shared tokens).
+        assert!(
+            pairs.len() <= 2 * (25 * 24 / 2),
+            "pair graph exceeded the per-token budget: {}",
+            pairs.len()
+        );
+        let first = Arc::clone(&pairs);
+        // A new generation invalidates the cached graph and recomputes it.
+        pm.set_generation(1);
+        assert!(pm.pairs_cache.lock().unwrap().is_none());
+        let recomputed = pm.arbitrage_pairs();
+        assert_eq!(recomputed.len(), first.len());
     }
 }

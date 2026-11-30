@@ -2,9 +2,10 @@ pub(crate) mod store;
 pub(crate) mod token_cache;
 pub(crate) mod token_meta;
 pub use store::{
-    Admission, CapabilityEvidence, CapabilityState, MetricEvidence, ObservationContext, QuoteProbe,
-    ReadinessScope, RunManifest, ScanCursorState, SqliteStore, Stage4Status, ValidationEvidence,
-    ValidationState, WindowFinalize, WindowFinalizeOutcome, TRANSFER_EVENT_TOPIC,
+    Admission, CapabilityEvidence, CapabilityState, LiveDeferral, LiveDeferralRecord,
+    MetricEvidence, ObservationContext, QuoteProbe, ReadinessScope, RunManifest, ScanCursorState,
+    SqliteStore, Stage4Status, ValidationEvidence, ValidationState, WindowFinalize,
+    WindowFinalizeOutcome, TRANSFER_EVENT_TOPIC,
 };
 pub use token_cache::{CachedToken, TokenCache};
 pub use token_meta::{

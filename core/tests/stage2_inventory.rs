@@ -357,7 +357,7 @@ fn migration_sparse_v13_with_unseeded_version_is_idempotent() {
     let version: i64 = conn
         .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 16);
+    assert_eq!(version, 17);
     let restored: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM pragma_table_info('pool_info') WHERE name IN ('dex_name','tvl_usd','derivation_version')",

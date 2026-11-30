@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use alloy::primitives::{Address, Bytes, U256};
 use anyhow::Context;
 
-use crate::cache::{RunManifest, SqliteStore};
+use crate::cache::{LiveDeferral, ReadinessScope, RunManifest, SqliteStore};
 use crate::config::validation::{self, ValidationResult};
 use crate::config::{Config, ProviderConfig};
 use crate::exec::{execute_ledger, searcher_address, AnvilNode, ExecContext, ExecMode};
@@ -23,6 +23,7 @@ use crate::paper::{
 };
 use crate::pipeline::aggregate::StrategyMetrics;
 use crate::pipeline::{aggregate_fills, BacktestRunner, BlockMode, BlockReplayStats};
+use crate::pool::identity::PoolKey;
 use crate::pool::state::PoolManager;
 use crate::progress::{JobProgress, ProgressEvent};
 use crate::replay::BlockReplayer;
@@ -97,6 +98,89 @@ pub struct LiveGateStats {
 /// Relative gap between the block-aligned and session native quotes above
 /// which the quote is flagged as potentially manipulated/stale (M-03).
 pub const MAX_NATIVE_PRICE_DRIFT: f64 = 0.05;
+
+/// Persist Live budget deferrals through the writable session handle. Only
+/// the Live-owned `live_refresh_deferral` diagnostics table is written; the
+/// authoritative inventory stays read-only for Live. Recording failures are
+/// logged, never fatal to a refresh.
+fn record_deferrals(cache: &SqliteStore, deferrals: &[LiveDeferral<'_>]) {
+    if deferrals.is_empty() {
+        return;
+    }
+    if let Err(error) = cache.record_live_deferrals(deferrals) {
+        tracing::warn!("failed to persist Live deferral reasons: {error:#}");
+    }
+}
+
+/// Result of staging one incremental registry refresh (before budgets and
+/// the atomic generation apply).
+pub(crate) struct StagedRefresh {
+    pub manager: PoolManager,
+    pub applied: HashMap<PoolKey, (u64, i64)>,
+    pub carried: usize,
+    pub reinitialized: usize,
+}
+
+/// Revision-aware refresh staging: a pool whose `(status_revision, probe_id)`
+/// fingerprint is unchanged keeps its current state without any RPC; new or
+/// changed pools are initialized from chain in a scratch manager and merged.
+/// Pools absent from `selected` are dropped. An empty `applied` map (restart
+/// or cursor gap) conservatively reinitializes every selected scope.
+pub(crate) async fn stage_incremental_refresh(
+    current: &PoolManager,
+    applied: &HashMap<PoolKey, (u64, i64)>,
+    selected: &[ReadinessScope],
+    rpc: &RpcClient,
+    block: u64,
+    inventory: &SqliteStore,
+) -> StagedRefresh {
+    let mut carry: Vec<Address> = Vec::new();
+    let mut reinit: Vec<ReadinessScope> = Vec::new();
+    let mut next_applied: HashMap<PoolKey, (u64, i64)> = HashMap::new();
+    for scope in selected {
+        let fingerprint = (scope.status_revision, scope.probe_id);
+        next_applied.insert(scope.pool_key.clone(), fingerprint);
+        let unchanged = applied.get(&scope.pool_key) == Some(&fingerprint);
+        match (unchanged, current.pool_address(&scope.pool_key)) {
+            (true, Some(addr)) if current.get(&addr).is_some() => carry.push(addr),
+            _ => reinit.push(scope.clone()),
+        }
+    }
+
+    let mut staged = current.clone();
+    staged.retain_pools(|_| false);
+    for addr in &carry {
+        if let Some(state) = current.get(addr) {
+            staged.add_pool(state.clone());
+        }
+    }
+
+    let carried = carry.len();
+    let reinitialized = reinit.len();
+    if !reinit.is_empty() {
+        let mut scratch = current.clone();
+        scratch.retain_pools(|_| false);
+        BacktestRunner::init_pools_from_scopes(
+            &mut scratch,
+            rpc,
+            block,
+            inventory,
+            &reinit,
+        )
+        .await;
+        for addr in scratch.pool_addresses() {
+            if let Some(state) = scratch.get(&addr) {
+                staged.add_pool(state.clone());
+            }
+        }
+    }
+    StagedRefresh {
+        manager: staged,
+        applied: next_applied,
+        carried,
+        reinitialized,
+    }
+}
 
 /// M-03: a block-aligned price that disagrees materially with the session's
 /// startup quote makes that quote untrustworthy for USD gas reporting.
@@ -444,6 +528,9 @@ struct LiveContext<'a> {
     cache: SqliteStore,
     inventory_cache: SqliteStore,
     registry_revision: u64,
+    /// Per-pool (status_revision, probe_id) applied by the current manager
+    /// generation. Unchanged entries are carried over without RPC on refresh.
+    applied_scopes: HashMap<PoolKey, (u64, i64)>,
     pool_addresses: Vec<Address>,
     progress: &'a dyn JobProgress,
     runner: BacktestRunner,
@@ -648,13 +735,34 @@ impl<'a> LiveContext<'a> {
         if let Some(native_addr) = validation.chain_config.wrapped_native_token {
             pool_manager = pool_manager.with_wrapped_native(native_addr);
         }
+        let session_run_id = format!("live_{}", epoch_secs());
+        let mut applied_scopes: HashMap<PoolKey, (u64, i64)> = HashMap::new();
         if !validation.strategies.is_empty() {
             let mut execution_scopes = inventory_cache.execution_ready_scopes()?;
             if config.live.max_live_pools > 0 && execution_scopes.len() > config.live.max_live_pools
             {
-                let deferred = execution_scopes.len() - config.live.max_live_pools;
-                execution_scopes.truncate(config.live.max_live_pools);
-                progress.log(&format!("Live pool budget deferred {deferred} scope(s)"));
+                let deferred_scopes = execution_scopes.split_off(config.live.max_live_pools);
+                let keys: Vec<String> = deferred_scopes
+                    .iter()
+                    .map(|scope| scope.pool_key.to_string())
+                    .collect();
+                let deferrals: Vec<LiveDeferral> = deferred_scopes
+                    .iter()
+                    .zip(&keys)
+                    .map(|(scope, key)| LiveDeferral {
+                        session_run_id: &session_run_id,
+                        pool_key: key,
+                        scope: &scope.scope,
+                        code: "max_live_pools",
+                        detail: Some("live pool budget"),
+                        registry_revision: inventory_cache.registry_revision(),
+                    })
+                    .collect();
+                record_deferrals(&cache, &deferrals);
+                progress.log(&format!(
+                    "Live pool budget deferred {} scope(s)",
+                    deferred_scopes.len()
+                ));
             }
             progress.emit(ProgressEvent::stage("pool_init"));
             BacktestRunner::init_pools_from_scopes(
@@ -665,6 +773,20 @@ impl<'a> LiveContext<'a> {
                 &execution_scopes,
             )
             .await;
+            for scope in &execution_scopes {
+                applied_scopes
+                    .entry(scope.pool_key.clone())
+                    .or_insert((scope.status_revision, scope.probe_id));
+            }
+            let keys_before: HashMap<Address, String> = pool_manager
+                .pool_addresses()
+                .into_iter()
+                .filter_map(|addr| {
+                    pool_manager
+                        .pool_key(&addr)
+                        .map(|key| (addr, key.to_string()))
+                })
+                .collect();
             let memory_deferred = if config.live.max_manager_memory_mb > 0 {
                 pool_manager.enforce_memory_budget(
                     config
@@ -676,10 +798,32 @@ impl<'a> LiveContext<'a> {
                 0
             };
             if memory_deferred > 0 {
+                let removed: Vec<String> = keys_before
+                    .iter()
+                    .filter(|(addr, _)| pool_manager.get(addr).is_none())
+                    .map(|(_, key)| key.clone())
+                    .collect();
+                for key in &removed {
+                    applied_scopes.retain(|k, _| k.to_string() != *key);
+                }
+                let deferrals: Vec<LiveDeferral> = removed
+                    .iter()
+                    .map(|key| LiveDeferral {
+                        session_run_id: &session_run_id,
+                        pool_key: key,
+                        scope: "*",
+                        code: "memory_budget",
+                        detail: Some("max_manager_memory_mb"),
+                        registry_revision: inventory_cache.registry_revision(),
+                    })
+                    .collect();
+                record_deferrals(&cache, &deferrals);
                 progress.log(&format!(
                     "Live memory budget deferred {memory_deferred} pool(s)"
                 ));
             }
+            // The bootstrap hydration is manager generation 1.
+            pool_manager.set_generation(1);
         }
 
         let registry_revision = inventory_cache.registry_revision();
@@ -720,13 +864,14 @@ impl<'a> LiveContext<'a> {
             cache,
             inventory_cache,
             registry_revision,
+            applied_scopes,
             pool_addresses,
             progress,
             runner,
             tip,
             last_discovery_block: tip,
             last_discovery_at: Instant::now(),
-            session_run_id: format!("live_{}", epoch_secs()),
+            session_run_id,
             scanned_span: None,
             policy: ledger.policy,
             sim: ledger.sim,
@@ -793,45 +938,91 @@ impl<'a> LiveContext<'a> {
         }
         let mut scopes = self.inventory_cache.execution_ready_scopes()?;
         let max_live_pools = self.config.live.max_live_pools;
-        let deferred = if max_live_pools > 0 && scopes.len() > max_live_pools {
-            let deferred = scopes.len() - max_live_pools;
-            scopes.truncate(max_live_pools);
-            deferred
-        } else {
-            0
-        };
-        let mut staged = self.runner.pool_manager().clone();
-        staged.retain_pools(|_| false);
+        if max_live_pools > 0 && scopes.len() > max_live_pools {
+            let deferred_scopes = scopes.split_off(max_live_pools);
+            let keys: Vec<String> = deferred_scopes
+                .iter()
+                .map(|scope| scope.pool_key.to_string())
+                .collect();
+            let deferrals: Vec<LiveDeferral> = deferred_scopes
+                .iter()
+                .zip(&keys)
+                .map(|(scope, key)| LiveDeferral {
+                    session_run_id: &self.session_run_id,
+                    pool_key: key,
+                    scope: &scope.scope,
+                    code: "max_live_pools",
+                    detail: Some("live pool budget"),
+                    registry_revision: revision,
+                })
+                .collect();
+            record_deferrals(&self.cache, &deferrals);
+            self.progress.log(&format!(
+                "Live pool budget deferred {} scope(s)",
+                deferred_scopes.len()
+            ));
+        }
+
+        // Dedup per pool: the first scope wins, matching initialization.
+        let mut selected: Vec<ReadinessScope> = Vec::new();
+        let mut seen = HashSet::new();
+        for scope in scopes {
+            if seen.insert(scope.pool_key.clone()) {
+                selected.push(scope);
+            }
+        }
+
         let rpc_before = self.rpc.metrics_snapshot();
-        let refresh = async {
-            BacktestRunner::init_pools_from_scopes(
-                &mut staged,
+        let staged = match tokio::time::timeout(
+            Duration::from_millis(self.config.live.registry_refresh_timeout_ms),
+            stage_incremental_refresh(
+                self.runner.pool_manager(),
+                &self.applied_scopes,
+                &selected,
                 &self.rpc,
                 block,
                 &self.inventory_cache,
-                &scopes,
-            )
-            .await;
-            anyhow::Ok(())
-        };
-        tokio::time::timeout(
-            Duration::from_millis(self.config.live.registry_refresh_timeout_ms),
-            refresh,
+            ),
         )
         .await
-        .map_err(|_| anyhow::anyhow!("registry refresh timed out"))??;
+        {
+            Err(_) => {
+                self.record_refresh_deferral(revision, "refresh_timeout", "registry refresh timed out");
+                anyhow::bail!("registry refresh timed out");
+            }
+            Ok(staged) => staged,
+        };
         let rpc_after = self.rpc.metrics_snapshot();
         let rpc_calls = rpc_after.requests.saturating_sub(rpc_before.requests);
         if self.config.live.max_rpc_calls_per_refresh > 0
             && rpc_calls > self.config.live.max_rpc_calls_per_refresh as u64
         {
+            self.record_refresh_deferral(
+                revision,
+                "rpc_budget",
+                &format!(
+                    "registry refresh used {rpc_calls} RPC attempts, budget is {}",
+                    self.config.live.max_rpc_calls_per_refresh
+                ),
+            );
             anyhow::bail!(
                 "registry refresh used {rpc_calls} RPC attempts, budget is {}",
                 self.config.live.max_rpc_calls_per_refresh
             );
         }
+        let StagedRefresh {
+            mut manager,
+            mut applied,
+            carried,
+            reinitialized,
+        } = staged;
+        let keys_before: HashMap<Address, String> = manager
+            .pool_addresses()
+            .into_iter()
+            .filter_map(|addr| manager.pool_key(&addr).map(|key| (addr, key.to_string())))
+            .collect();
         let memory_deferred = if self.config.live.max_manager_memory_mb > 0 {
-            staged.enforce_memory_budget(
+            manager.enforce_memory_budget(
                 self.config
                     .live
                     .max_manager_memory_mb
@@ -840,15 +1031,54 @@ impl<'a> LiveContext<'a> {
         } else {
             0
         };
-        let initialized = staged.initialized_count();
-        let total = staged.pool_count();
-        self.runner.replace_pool_manager(staged);
+        if memory_deferred > 0 {
+            let removed: Vec<String> = keys_before
+                .iter()
+                .filter(|(addr, _)| manager.get(addr).is_none())
+                .map(|(_, key)| key.clone())
+                .collect();
+            for key in &removed {
+                applied.retain(|k, _| k.to_string() != *key);
+            }
+            let deferrals: Vec<LiveDeferral> = removed
+                .iter()
+                .map(|key| LiveDeferral {
+                    session_run_id: &self.session_run_id,
+                    pool_key: key,
+                    scope: "*",
+                    code: "memory_budget",
+                    detail: Some("max_manager_memory_mb"),
+                    registry_revision: revision,
+                })
+                .collect();
+            record_deferrals(&self.cache, &deferrals);
+        }
+        let initialized = manager.initialized_count();
+        let total = manager.pool_count();
+        // One atomic generation per apply; replace invalidates every cache
+        // derived from the previous generation.
+        self.runner.replace_pool_manager(manager);
         self.pool_addresses = self.runner.pool_manager().pool_addresses();
+        self.applied_scopes = applied;
         self.registry_revision = self.inventory_cache.registry_revision();
         self.progress.log(&format!(
-            "Registry revision {revision}: {initialized}/{total} execution-ready pool(s) initialized; {deferred} deferred by max_live_pools; {memory_deferred} deferred by memory budget; {rpc_calls} RPC attempts"
+            "Registry revision {revision} (generation {}): {initialized}/{total} execution-ready pool(s) initialized; {carried} carried over unchanged; {reinitialized} reinitialized; {memory_deferred} deferred by memory budget; {rpc_calls} RPC attempts",
+            self.runner.pool_manager().generation(),
         ));
         Ok(())
+    }
+
+    /// Record a refresh-level deferral (no single pool) with a durable reason.
+    fn record_refresh_deferral(&self, revision: u64, code: &str, detail: &str) {
+        let deferral = LiveDeferral {
+            session_run_id: &self.session_run_id,
+            pool_key: "*",
+            scope: "*",
+            code,
+            detail: Some(detail),
+            registry_revision: revision,
+        };
+        record_deferrals(&self.cache, std::slice::from_ref(&deferral));
     }
 
     /// Refresh the sAVAX exchange rate at most once per hour and hand it to
@@ -2724,5 +2954,324 @@ mod tests {
         assert_eq!(text.matches("  blocks:").count(), 0);
         // The legacy public entry point must stay unchanged for existing callers.
         assert!(!render_ledger_summary(&ledger, None).contains("  quotes:"));
+    }
+
+    // ── Incremental registry refresh acceptance tests ─────────────────────
+
+    use crate::cache::{
+        CapabilityEvidence, CapabilityState, MetricEvidence, QuoteProbe, ValidationEvidence,
+        ValidationState,
+    };
+    use crate::dex_type::DexType;
+    use crate::pool::discovery::DiscoveredPool;
+    use alloy::primitives::address;
+
+    const RT0: Address = address!("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    const RT1: Address = address!("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+
+    fn refresh_pool(addr: Address) -> DiscoveredPool {
+        DiscoveredPool::new(addr, RT0, RT1, 30, DexType::UniswapV2, 100)
+    }
+
+    /// Mock RPC answering the V2 identity/state reads used by pool init.
+    async fn refresh_mock_rpc() -> (wiremock::MockServer, RpcClient) {
+        use serde_json::{json, Value};
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let word = |addr: Address| {
+            let mut w = [0u8; 32];
+            w[12..].copy_from_slice(addr.as_slice());
+            format!("0x{}", alloy::primitives::hex::encode(w))
+        };
+        let reserves = {
+            let mut data = Vec::new();
+            for value in [1_000_000_000_000u128, 2_000_000_000_000u128, 1u128] {
+                data.extend_from_slice(&U256::from(value).to_be_bytes::<32>());
+            }
+            format!("0x{}", alloy::primitives::hex::encode(data))
+        };
+        let (word_t0, word_t1) = (word(RT0), word(RT1));
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(move |request: &wiremock::Request| {
+                let call: Value = serde_json::from_slice(&request.body).unwrap();
+                let id = call["id"].clone();
+                let result = match call["method"].as_str().unwrap_or("") {
+                    "eth_getCode" => json!("0x6080604052"),
+                    "eth_blockNumber" => json!("0x1f4"),
+                    "eth_call" => {
+                        let data = call["params"][0]["input"].as_str().unwrap_or("");
+                        if data.starts_with("0x0dfe1681") {
+                            json!(word_t0)
+                        } else if data.starts_with("0xd21220a7") {
+                            json!(word_t1)
+                        } else if data.starts_with("0x0902f1ac") {
+                            json!(reserves)
+                        } else {
+                            json!("0x")
+                        }
+                    }
+                    _ => json!("0x"),
+                };
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": result,
+                }))
+            })
+            .mount(&server)
+            .await;
+        let rpc = RpcClient::from_urls(&[&server.uri()], 43114).unwrap();
+        (server, rpc)
+    }
+
+    fn temp_refresh_db(tag: &str) -> std::path::PathBuf {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "mev_scout_live_refresh_{tag}_{}_{nonce}.sqlite",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        path
+    }
+
+    /// Seed one execution-ready V2 pool with a fresh probe and admission.
+    fn seed_ready_pool(store: &SqliteStore, addr: Address) -> PoolKey {
+        let pool = refresh_pool(addr);
+        store
+            .record_discovered_pool(&pool, "test", "unit", "onchain", Some(500))
+            .unwrap();
+        let key = PoolKey::from_pool_info(store.chain_id(), &pool.clone().into());
+        let obs = store.latest_observation_id(&key).unwrap().unwrap();
+        let caps: Vec<CapabilityEvidence> = ["state_init", "quote_math", "swap_replay", "execution"]
+            .into_iter()
+            .map(|capability| CapabilityEvidence {
+                pool_key: key.clone(),
+                capability,
+                scope: "amm_v2",
+                state: CapabilityState::Verified,
+                evidence_observation_id: Some(obs),
+                block_number: Some(500),
+                reason: None,
+            })
+            .collect();
+        store
+            .record_validation_evidence(&ValidationEvidence {
+                pool_key: key.clone(),
+                state: ValidationState::Verified,
+                reason: Some("refresh test".to_string()),
+                observation_id: Some(obs),
+                block_number: Some(500),
+                block_hash: Some("0xabc".to_string()),
+                capabilities: caps,
+                metrics: vec![MetricEvidence {
+                    observation_id: obs,
+                    metric: "reserve0",
+                    value: Some(1.0),
+                    value_text: Some("1".to_string()),
+                    block_number: Some(500),
+                    source: "onchain",
+                    provenance: Some("getReserves()".to_string()),
+                }],
+            })
+            .unwrap();
+        store
+            .record_quote_probe(&QuoteProbe {
+                pool_key: key.clone(),
+                scope: "amm_v2".to_string(),
+                direction: "token0->token1".to_string(),
+                amount_in: "1000".to_string(),
+                amount_out: "990".to_string(),
+                slippage_bps: 0,
+                block_number: 500,
+                block_hash: Some("0xdef".to_string()),
+                capability: "quote_math".to_string(),
+            })
+            .unwrap();
+        store.refresh_quote_probe_freshness(500, 0).unwrap();
+        store.admit_execution_scopes(0).unwrap();
+        key
+    }
+
+    fn fingerprints(scopes: &[ReadinessScope]) -> HashMap<PoolKey, (u64, i64)> {
+        let mut applied = HashMap::new();
+        for scope in scopes {
+            applied
+                .entry(scope.pool_key.clone())
+                .or_insert((scope.status_revision, scope.probe_id));
+        }
+        applied
+    }
+
+    async fn initialized_manager(
+        store: &SqliteStore,
+        rpc: &RpcClient,
+        scopes: &[ReadinessScope],
+    ) -> PoolManager {
+        let mut manager = PoolManager::new().with_chain_id(43114);
+        BacktestRunner::init_pools_from_scopes(&mut manager, rpc, 500, store, scopes).await;
+        manager
+    }
+
+    #[tokio::test]
+    async fn unchanged_scopes_refresh_without_any_rpc() {
+        let path = temp_refresh_db("unchanged");
+        let store = SqliteStore::open_with_chain_id(&path, 43114).unwrap();
+        seed_ready_pool(&store, address!("1111111111111111111111111111111111111111"));
+        seed_ready_pool(&store, address!("2222222222222222222222222222222222222222"));
+        let scopes = store.execution_ready_scopes().unwrap();
+        assert_eq!(scopes.len(), 2);
+
+        let (_server, rpc) = refresh_mock_rpc().await;
+        let current = initialized_manager(&store, &rpc, &scopes).await;
+        assert_eq!(current.pool_count(), 2);
+        let applied = fingerprints(&scopes);
+
+        let before = rpc.metrics_snapshot().requests;
+        let staged =
+            stage_incremental_refresh(&current, &applied, &scopes, &rpc, 500, &store).await;
+        let rpc_used = rpc.metrics_snapshot().requests.saturating_sub(before);
+        assert_eq!(rpc_used, 0, "unchanged pools must not be re-fetched");
+        assert_eq!(staged.carried, 2);
+        assert_eq!(staged.reinitialized, 0);
+        assert_eq!(staged.manager.pool_count(), 2);
+        assert_eq!(staged.manager.initialized_count(), 2);
+        assert_eq!(staged.applied, applied);
+    }
+
+    #[tokio::test]
+    async fn refresh_applies_add_update_remove_incrementally() {
+        let path = temp_refresh_db("incremental");
+        let store = SqliteStore::open_with_chain_id(&path, 43114).unwrap();
+        let addr_a = address!("1111111111111111111111111111111111111111");
+        let addr_b = address!("2222222222222222222222222222222222222222");
+        let addr_c = address!("3333333333333333333333333333333333333333");
+        let key_a = seed_ready_pool(&store, addr_a);
+        let key_b = seed_ready_pool(&store, addr_b);
+        let scopes = store.execution_ready_scopes().unwrap();
+
+        let (_server, rpc) = refresh_mock_rpc().await;
+        let current = initialized_manager(&store, &rpc, &scopes).await;
+        let applied = fingerprints(&scopes);
+
+        // Update A: new evidence advances its status revision and a new probe
+        // replaces the old fingerprint.
+        let obs = store.latest_observation_id(&key_a).unwrap().unwrap();
+        store
+            .record_validation_evidence(&ValidationEvidence {
+                pool_key: key_a.clone(),
+                state: ValidationState::Verified,
+                reason: Some("updated reserves".to_string()),
+                observation_id: Some(obs),
+                block_number: Some(500),
+                block_hash: Some("0xabc".to_string()),
+                capabilities: Vec::new(),
+                metrics: vec![MetricEvidence {
+                    observation_id: obs,
+                    metric: "reserve0",
+                    value: Some(2.0),
+                    value_text: Some("2".to_string()),
+                    block_number: Some(500),
+                    source: "onchain",
+                    provenance: Some("getReserves()".to_string()),
+                }],
+            })
+            .unwrap();
+        store
+            .record_quote_probe(&QuoteProbe {
+                pool_key: key_a.clone(),
+                scope: "amm_v2".to_string(),
+                direction: "token0->token1".to_string(),
+                amount_in: "2000".to_string(),
+                amount_out: "1980".to_string(),
+                slippage_bps: 0,
+                block_number: 500,
+                block_hash: Some("0xdef".to_string()),
+                capability: "quote_math".to_string(),
+            })
+            .unwrap();
+        // Remove B: a rejected validation suspends its readiness/admission.
+        let obs_b = store.latest_observation_id(&key_b).unwrap().unwrap();
+        store
+            .record_validation_evidence(&ValidationEvidence {
+                pool_key: key_b.clone(),
+                state: ValidationState::Rejected,
+                reason: Some("drained".to_string()),
+                observation_id: Some(obs_b),
+                block_number: Some(500),
+                block_hash: None,
+                capabilities: Vec::new(),
+                metrics: Vec::new(),
+            })
+            .unwrap();
+        // Add C.
+        let key_c = seed_ready_pool(&store, addr_c);
+        store.refresh_quote_probe_freshness(500, 0).unwrap();
+        store.admit_execution_scopes(0).unwrap();
+
+        let scopes2 = store.execution_ready_scopes().unwrap();
+        let keys: Vec<PoolKey> = scopes2.iter().map(|s| s.pool_key.clone()).collect();
+        assert!(keys.contains(&key_a));
+        assert!(keys.contains(&key_c));
+        assert!(!keys.contains(&key_b), "rejected pool leaves execution-ready");
+
+        let staged =
+            stage_incremental_refresh(&current, &applied, &scopes2, &rpc, 500, &store).await;
+        assert_eq!(staged.carried, 0, "A changed and C is new");
+        assert_eq!(staged.reinitialized, 2);
+        assert_eq!(staged.manager.pool_count(), 2);
+        assert!(staged.manager.pool_address(&key_a).is_some());
+        assert!(staged.manager.pool_address(&key_c).is_some());
+        assert!(staged.manager.pool_address(&key_b).is_none(), "B removed");
+
+        // A second refresh with the updated fingerprints is again RPC-free.
+        let before = rpc.metrics_snapshot().requests;
+        let again = stage_incremental_refresh(
+            &staged.manager,
+            &staged.applied,
+            &scopes2,
+            &rpc,
+            500,
+            &store,
+        )
+        .await;
+        assert_eq!(
+            rpc.metrics_snapshot().requests.saturating_sub(before),
+            0
+        );
+        assert_eq!(again.carried, 2);
+        assert_eq!(again.reinitialized, 0);
+    }
+
+    #[tokio::test]
+    async fn restart_with_empty_applied_state_reinitializes_every_scope() {
+        let path = temp_refresh_db("restart");
+        let store = SqliteStore::open_with_chain_id(&path, 43114).unwrap();
+        seed_ready_pool(&store, address!("1111111111111111111111111111111111111111"));
+        seed_ready_pool(&store, address!("2222222222222222222222222222222222222222"));
+        let scopes = store.execution_ready_scopes().unwrap();
+
+        let (_server, rpc) = refresh_mock_rpc().await;
+        let current = initialized_manager(&store, &rpc, &scopes).await;
+
+        // Restart/cursor gap: no applied fingerprints survive, so every
+        // selected scope is conservatively reinitialized from chain.
+        let staged = stage_incremental_refresh(
+            &current,
+            &HashMap::new(),
+            &scopes,
+            &rpc,
+            500,
+            &store,
+        )
+        .await;
+        assert_eq!(staged.carried, 0);
+        assert_eq!(staged.reinitialized, 2);
+        assert_eq!(staged.manager.pool_count(), 2);
+        assert_eq!(staged.applied, fingerprints(&scopes));
     }
 }

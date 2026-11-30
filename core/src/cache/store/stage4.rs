@@ -656,7 +656,7 @@ impl super::SqliteStore {
                    AND q.state = 'fresh' AND q.orphaned_at IS NULL
                  ORDER BY q.pool_key, q.probe_id",
             )?;
-            let mut selected = Vec::new();
+            let mut candidates = Vec::new();
             for row in stmt.query_map([], |row| {
                 Ok((
                     row.get::<_, i64>(0)?,
@@ -666,15 +666,24 @@ impl super::SqliteStore {
                 ))
             })? {
                 let candidate = row?;
-                if selected.iter().any(|(_, key, _, _)| *key == candidate.1) {
+                if candidates.iter().any(|(_, key, _, _)| *key == candidate.1) {
                     continue;
                 }
-                selected.push(candidate);
-                if max_pools > 0 && selected.len() >= max_pools {
-                    break;
-                }
+                candidates.push(candidate);
             }
             drop(stmt);
+            // Budget deferrals are durable: every eligible scope beyond the
+            // cap keeps a `deferred` admission row with an explicit reason.
+            let selected: Vec<_> = if max_pools > 0 {
+                candidates.iter().take(max_pools).cloned().collect()
+            } else {
+                candidates.clone()
+            };
+            let deferred: Vec<_> = if max_pools > 0 && candidates.len() > max_pools {
+                candidates[max_pools..].to_vec()
+            } else {
+                Vec::new()
+            };
             let selected_set: HashSet<(String, String, i64, i64)> = selected
                 .iter()
                 .map(|(probe, key, scope, revision)| {
@@ -708,8 +717,47 @@ impl super::SqliteStore {
                          WHERE id = ?1",
                         params![id],
                     )?;
+                    conn.execute(
+                        "INSERT OR IGNORE INTO live_admission_reason
+                         (admission_id, code, detail, observed_at)
+                         VALUES (?1, 'not_selected_by_policy', ?2, ?3)",
+                        params![
+                            id,
+                            format!("scope no longer selected by policy=live-v1 at revision {revision}"),
+                            now,
+                        ],
+                    )?;
                     changed += 1;
                 }
+            }
+            for (probe, key, scope, revision) in deferred {
+                let exists: bool = conn.query_row(
+                    "SELECT EXISTS(
+                        SELECT 1 FROM live_admission
+                        WHERE pool_key = ?1 AND scope = ?2 AND state = 'deferred'
+                          AND quote_probe_id = ?3 AND status_revision = ?4
+                    )",
+                    params![key, scope, probe, revision],
+                    |row| row.get(0),
+                )?;
+                if exists {
+                    continue;
+                }
+                conn.execute(
+                    "INSERT INTO live_admission
+                     (pool_key, scope, state, status_revision, quote_probe_id, current,
+                      reason, observed_at)
+                     VALUES (?1, ?2, 'deferred', ?3, ?4, 0, 'max_live_pools budget', ?5)",
+                    params![key, scope, revision, probe, now],
+                )?;
+                let id = conn.last_insert_rowid();
+                conn.execute(
+                    "INSERT OR IGNORE INTO live_admission_reason
+                     (admission_id, code, detail, observed_at)
+                     VALUES (?1, 'pool_budget', ?2, ?3)",
+                    params![id, format!("max_live_pools={max_pools}"), now],
+                )?;
+                changed += 1;
             }
             for (probe, key, scope, revision) in selected {
                 let exists: bool = conn.query_row(

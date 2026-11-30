@@ -608,7 +608,11 @@ impl BacktestRunner {
         &self.pool_manager
     }
 
-    pub fn replace_pool_manager(&mut self, manager: PoolManager) {
+    pub fn replace_pool_manager(&mut self, mut manager: PoolManager) {
+        // One atomic generation per apply: derived caches from the previous
+        // generation (pair graph, seeds, persistence dedup) are invalidated.
+        let next_generation = self.pool_manager.generation().saturating_add(1);
+        manager.set_generation(next_generation);
         self.pool_manager = manager;
         self.opp_persistence.clear();
         self.pending_rejections.clear();

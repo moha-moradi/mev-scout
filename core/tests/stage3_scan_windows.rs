@@ -98,7 +98,7 @@ fn schema_v15_adds_provenance_tables() {
     let version: i64 = conn
         .query_row("SELECT version FROM schema_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 16);
+    assert_eq!(version, 17);
     for table in [
         "discovery_source",
         "source_run",
@@ -555,7 +555,7 @@ fn v14_database_upgrades_without_losing_inventory_rows() {
     let version: i64 = conn
         .query_row("SELECT version FROM schema_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 16);
+    assert_eq!(version, 17);
     let tables: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM sqlite_master

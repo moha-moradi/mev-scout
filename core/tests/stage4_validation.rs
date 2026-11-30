@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use alloy::primitives::{address, Address};
 use mev_scout_core::cache::{
-    Admission, CapabilityEvidence, CapabilityState, MetricEvidence, QuoteProbe, SqliteStore,
-    Stage4Status, ValidationEvidence, ValidationState,
+    Admission, CapabilityEvidence, CapabilityState, LiveDeferral, MetricEvidence, QuoteProbe,
+    SqliteStore, Stage4Status, ValidationEvidence, ValidationState,
 };
 use mev_scout_core::dex_type::DexType;
 use mev_scout_core::pool::discovery::DiscoveredPool;
@@ -150,7 +150,7 @@ fn v16_migration_is_additive_and_idempotent() {
         let version: i64 = conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 16);
+        assert_eq!(version, 17);
     }
 
     // Reopening must be idempotent and must not duplicate views/triggers.
@@ -854,4 +854,149 @@ fn probes_at_different_blocks_keep_freshness_scoped_to_the_newer_block() {
         .unwrap();
     assert_eq!(retained, 2);
     assert_eq!(store.list_discovered_pools().unwrap().len(), 1);
+}
+
+fn execution_ready_pool(store: &SqliteStore, address: Address) -> PoolKey {
+    let pool = test_pool(address, DexType::UniswapV2);
+    let key = seed_pool(store, &pool, "onchain");
+    let obs = seed_observation(store, &key);
+    store
+        .record_validation_evidence(&verified_evidence(
+            &key,
+            obs,
+            vec![
+                cap(&key, "state_init", CapabilityState::Verified),
+                cap(&key, "quote_math", CapabilityState::Verified),
+                cap(&key, "swap_replay", CapabilityState::Verified),
+                CapabilityEvidence {
+                    pool_key: key.clone(),
+                    capability: "execution",
+                    scope: "test",
+                    state: CapabilityState::Verified,
+                    evidence_observation_id: Some(obs),
+                    block_number: Some(500),
+                    reason: None,
+                },
+            ],
+            metrics(obs, None),
+        ))
+        .unwrap();
+    store.record_quote_probe(&probe(&key, 500)).unwrap();
+    store.refresh_quote_probe_freshness(500, 0).unwrap();
+    key
+}
+
+#[test]
+fn admission_budget_deferrals_and_suspensions_have_durable_reasons() {
+    let path = temp_db("admission-reasons");
+    let store = SqliteStore::open_with_chain_id(&path, 43114).unwrap();
+    let key_a = execution_ready_pool(
+        &store,
+        address!("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1"),
+    );
+    let key_b = execution_ready_pool(
+        &store,
+        address!("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa2"),
+    );
+
+    // Budget of one: the second eligible scope is deferred with a reason.
+    assert_eq!(store.admit_execution_scopes(1).unwrap(), 1);
+    let conn = Connection::open(&path).unwrap();
+    let (deferred_state, deferred_code): (String, String) = conn
+        .query_row(
+            "SELECT a.state, r.code FROM live_admission a
+             JOIN live_admission_reason r ON r.admission_id = a.id
+             WHERE a.state = 'deferred'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(deferred_state, "deferred");
+    assert_eq!(deferred_code, "pool_budget");
+    let current_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM live_admission WHERE current = 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(current_count, 1);
+    drop(conn);
+
+    // Lifting the budget admits the deferred scope; the deferral row remains
+    // as history.
+    assert_eq!(store.admit_execution_scopes(0).unwrap(), 2);
+    assert_eq!(store.current_admission_revisions(&key_a).unwrap().len(), 1);
+    assert_eq!(store.current_admission_revisions(&key_b).unwrap().len(), 1);
+
+    // An admission bound to a newer probe than the policy selects is
+    // suspended with an explicit not-selected reason.
+    let new_probe = store.record_quote_probe(&probe(&key_a, 500)).unwrap();
+    store.refresh_quote_probe_freshness(500, 0).unwrap();
+    let revision = status(&store, &key_a).status_revision;
+    store
+        .record_admission(&Admission {
+            pool_key: &key_a,
+            scope: "test",
+            state: "admitted",
+            status_revision: revision,
+            quote_probe_id: Some(new_probe),
+            reason: None,
+        })
+        .unwrap();
+    store.admit_execution_scopes(0).unwrap();
+    let conn = Connection::open(&path).unwrap();
+    let not_selected: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM live_admission a
+             JOIN live_admission_reason r ON r.admission_id = a.id
+             WHERE a.state = 'suspended' AND r.code = 'not_selected_by_policy'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(not_selected >= 1);
+}
+
+#[test]
+fn v17_live_deferrals_are_durable_and_read_only_safe() {
+    let path = temp_db("live-deferrals");
+    let store = SqliteStore::open_with_chain_id(&path, 43114).unwrap();
+    let conn = Connection::open(&path).unwrap();
+    let version: i64 = conn
+        .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 17);
+    drop(conn);
+
+    let deferrals = [
+        LiveDeferral {
+            session_run_id: "live_test",
+            pool_key: "43114:evm_pool_address:0x1111111111111111111111111111111111111111",
+            scope: "amm_v2",
+            code: "max_live_pools",
+            detail: Some("live pool budget"),
+            registry_revision: 7,
+        },
+        LiveDeferral {
+            session_run_id: "live_test",
+            pool_key: "*",
+            scope: "*",
+            code: "refresh_timeout",
+            detail: Some("registry refresh timed out"),
+            registry_revision: 7,
+        },
+    ];
+    assert_eq!(store.record_live_deferrals(&deferrals).unwrap(), 2);
+    let records = store.live_deferrals("live_test").unwrap();
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0].code, "max_live_pools");
+    assert_eq!(records[0].registry_revision, 7);
+    assert_eq!(records[1].code, "refresh_timeout");
+    assert!(store.live_deferrals("other_session").unwrap().is_empty());
+
+    // The read-only inventory handle can read deferrals but never write them.
+    let ro = SqliteStore::open_read_only_with_chain_id(&path, 43114).unwrap();
+    assert_eq!(ro.live_deferrals("live_test").unwrap().len(), 2);
+    assert!(ro.record_live_deferrals(&deferrals).is_err());
 }

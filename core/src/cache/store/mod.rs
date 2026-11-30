@@ -16,6 +16,7 @@ pub(crate) mod stage4;
 pub(crate) mod ticks;
 pub(crate) mod v14;
 pub(crate) mod v16;
+pub(crate) mod v17;
 
 pub use inventory::ObservationContext;
 pub use stage3::{ScanCursorState, WindowFinalize, WindowFinalizeOutcome};
@@ -23,6 +24,7 @@ pub use stage4::{
     Admission, CapabilityEvidence, CapabilityState, MetricEvidence, QuoteProbe, ReadinessScope,
     Stage4Status, ValidationEvidence, ValidationState,
 };
+pub use v17::{LiveDeferral, LiveDeferralRecord};
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -122,7 +124,7 @@ impl SqliteStore {
     }
 
     /// Current schema version. Increment when adding a migration below.
-    const SCHEMA_VERSION: u64 = 16;
+    const SCHEMA_VERSION: u64 = 17;
 
     /// Create the SQLite schema if it does not exist.
     fn initialize_tables(&self, chain_id: Option<u64>) -> anyhow::Result<()> {
@@ -348,6 +350,13 @@ impl SqliteStore {
         } else {
             // Re-assert idempotent DDL after any older v15 file was opened.
             v16::create_schema(&conn)?;
+        }
+
+        // v17 adds the Live-owned refresh-deferral diagnostics table.
+        if current_version < 17 {
+            v17::migrate_v16_to_v17(&conn)?;
+        } else {
+            v17::create_schema(&conn)?;
         }
 
         Ok(())
