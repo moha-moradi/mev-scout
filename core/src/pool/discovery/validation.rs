@@ -21,9 +21,9 @@ use crate::dex_type::DexType;
 use crate::pool::identity::PoolKey;
 use crate::pool::math::quote_exact_in;
 use crate::pool::selectors::{
-    BALANCER_GET_POOL, CURVE_BALANCES_U256, CURVE_COINS_U256, FEE, GET_POOL_TOKENS, GET_RESERVES,
-    INF_CL_LIQUIDITY, INF_CL_SLOT0, LB_GET_ACTIVE_ID, PENDLE_READ_STATE, PENDLE_SY, TICK_SPACING,
-    TOKEN0, TOKEN1, TRADER_JOE_TOKEN_X, TRADER_JOE_TOKEN_Y, V3_LIQUIDITY, V3_SLOT0,
+    BALANCER_GET_POOL_BY_ID, CURVE_BALANCES_U256, CURVE_COINS_U256, FEE, GET_POOL_TOKENS,
+    GET_RESERVES, INF_CL_LIQUIDITY, INF_CL_SLOT0, LB_GET_ACTIVE_ID, PENDLE_READ_STATE, PENDLE_SY,
+    TICK_SPACING, TOKEN0, TOKEN1, TRADER_JOE_TOKEN_X, TRADER_JOE_TOKEN_Y, V3_LIQUIDITY, V3_SLOT0,
 };
 use crate::pool::state::{PoolInfo, PoolManager, PoolState};
 use crate::rpc::RpcClient;
@@ -482,26 +482,38 @@ async fn validate_balancer(
     if !has_code(rpc, vault, block).await.unwrap_or(false) {
         return rejected(pool.dex_type, block, "no contract code at Balancer vault");
     }
-    let Ok((pool_id_result, tokens_result)) = tokio::try_join!(
+    let Ok((registered, tokens_result)) = tokio::try_join!(
         rpc.call(
             vault,
-            call_data(&BALANCER_GET_POOL, &[word_address(pool.address)]),
+            call_data(&BALANCER_GET_POOL_BY_ID, &[pool_id]),
             block,
         ),
         rpc.call(vault, call_data(&GET_POOL_TOKENS, &[pool_id]), block,),
     ) else {
         return rejected(pool.dex_type, block, "Balancer vault call failed");
     };
-    let Some(returned_id) = word_at(&pool_id_result, 0) else {
+    // Vault.getPool(bytes32) returns (address poolAddress, PoolSpecialization):
+    // the PoolId must be registered to this exact pool address.
+    let Some(registered_address) = address_at(&registered, 0) else {
         return rejected(pool.dex_type, block, "Balancer getPool decode failed");
     };
-    if returned_id != pool_id {
-        return rejected(pool.dex_type, block, "Balancer PoolId mismatch");
+    if registered_address != pool.address {
+        return rejected(
+            pool.dex_type,
+            block,
+            "Balancer PoolId is registered to a different address",
+        );
     }
+    // getPoolTokens returns (address[] tokens, uint256[] balances,
+    // uint256 lastChangeBlock) with standard ABI head offsets. Every decode
+    // step fails closed: a malformed response is never Verified.
     let Some(tokens_offset) = usize_word(&tokens_result, 0) else {
         return rejected(pool.dex_type, block, "Balancer token offset decode failed");
     };
-    let Some(token_count) = usize_word(&tokens_result, 32 + tokens_offset) else {
+    if tokens_offset % 32 != 0 {
+        return rejected(pool.dex_type, block, "Balancer token offset is unaligned");
+    }
+    let Some(token_count) = usize_word(&tokens_result, tokens_offset) else {
         return rejected(pool.dex_type, block, "Balancer token count decode failed");
     };
     if token_count < 2 {
@@ -511,7 +523,7 @@ async fn validate_balancer(
             "Balancer pool has fewer than two tokens",
         );
     }
-    let tokens_start = 32 + tokens_offset + 32;
+    let tokens_start = tokens_offset + 32;
     let Some(token0) = address_at(&tokens_result, tokens_start / 32) else {
         return rejected(pool.dex_type, block, "Balancer token0 decode failed");
     };
@@ -521,10 +533,29 @@ async fn validate_balancer(
     if !token_matches(token0, pool.token0) || !token_matches(token1, pool.token1) {
         return rejected(pool.dex_type, block, "Balancer token identity mismatch");
     }
-    let balances_offset = usize_word(&tokens_result, 32).unwrap_or(64);
-    let balances_start = 32 + balances_offset + 32;
-    let reserve0 = u128_at(&tokens_result, balances_start / 32).unwrap_or(0);
-    let reserve1 = u128_at(&tokens_result, balances_start / 32 + 1).unwrap_or(0);
+    let Some(balances_offset) = usize_word(&tokens_result, 32) else {
+        return rejected(pool.dex_type, block, "Balancer balance offset decode failed");
+    };
+    if balances_offset % 32 != 0 {
+        return rejected(pool.dex_type, block, "Balancer balance offset is unaligned");
+    }
+    let Some(balance_count) = usize_word(&tokens_result, balances_offset) else {
+        return rejected(pool.dex_type, block, "Balancer balance count decode failed");
+    };
+    if balance_count != token_count {
+        return rejected(
+            pool.dex_type,
+            block,
+            "Balancer balance count does not match token count",
+        );
+    }
+    let balances_start = balances_offset + 32;
+    let Some(reserve0) = u128_at(&tokens_result, balances_start / 32) else {
+        return rejected(pool.dex_type, block, "Balancer balance0 decode failed");
+    };
+    let Some(reserve1) = u128_at(&tokens_result, balances_start / 32 + 1) else {
+        return rejected(pool.dex_type, block, "Balancer balance1 decode failed");
+    };
     ValidationOutcome {
         state: ValidationState::Verified,
         reason: Some("Balancer PoolId and vault token balances verified".to_string()),
@@ -706,11 +737,18 @@ async fn validate_pendle(rpc: &RpcClient, pool: &DiscoveredPool, block: u64) -> 
     }
 }
 
+/// Compute an on-chain TVL metric from pool state and token prices.
+///
+/// `max_price_age_secs` bounds price freshness: when non-zero, any price with
+/// an unknown timestamp (0) or older than the limit suppresses the metric
+/// entirely instead of publishing a stale USD claim. Zero disables the rule.
 pub fn onchain_tvl_metric(
     state: &PoolState,
     prices: &HashMap<Address, TokenPrice>,
     token_cache: &TokenCache,
     block: u64,
+    now_secs: u64,
+    max_price_age_secs: u64,
 ) -> Option<ObservedMetric> {
     let (amounts, method, active_only) = match state {
         PoolState::UniswapV2(v2) => (
@@ -794,6 +832,12 @@ pub fn onchain_tvl_metric(
             continue;
         }
         let price = prices.get(&token)?;
+        if max_price_age_secs > 0
+            && (price.timestamp == 0
+                || now_secs.saturating_sub(price.timestamp) > max_price_age_secs)
+        {
+            return None;
+        }
         let decimals = token_cache.get_meta(&token)?.decimals?;
         if !(0..=255).contains(&decimals) {
             return None;
@@ -905,6 +949,159 @@ mod tests {
     use crate::pool::state::{PoolInfo, UniswapV2PoolState};
     use alloy::primitives::address;
 
+    /// Standard ABI encoding of `getPoolTokens` return data:
+    /// `(address[] tokens, uint256[] balances, uint256 lastChangeBlock)`.
+    fn encode_get_pool_tokens(tokens: &[Address], balances: &[u128]) -> Vec<u8> {
+        let mut out = vec![0u8; 96];
+        out[..32].copy_from_slice(&word_u256(U256::from(96)));
+        let balances_offset = 96 + 32 + tokens.len() * 32;
+        out[32..64].copy_from_slice(&word_u256(U256::from(balances_offset)));
+        out[64..96].copy_from_slice(&word_u256(U256::from(100)));
+        out.extend_from_slice(&word_u256(U256::from(tokens.len())));
+        for token in tokens {
+            out.extend_from_slice(&word_address(*token));
+        }
+        out.extend_from_slice(&word_u256(U256::from(balances.len())));
+        for balance in balances {
+            out.extend_from_slice(&word_u256(U256::from(*balance)));
+        }
+        out
+    }
+
+    /// Mock RPC answering `eth_getCode`, `getPool(bytes32)` and
+    /// `getPoolTokens(bytes32)` with caller-supplied return data.
+    async fn balancer_mock_rpc(
+        registered_address: Address,
+        pool_tokens_response: Vec<u8>,
+    ) -> (wiremock::MockServer, RpcClient) {
+        use serde_json::{json, Value};
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let get_pool_result = {
+            let mut data = word_address(registered_address).to_vec();
+            data.extend_from_slice(&word_u256(U256::ZERO)); // specialization
+            data
+        };
+        Mock::given(method("POST"))
+            .respond_with(move |request: &wiremock::Request| {
+                let call: Value = serde_json::from_slice(&request.body).unwrap();
+                let id = call["id"].clone();
+                let result = match call["method"].as_str().unwrap_or("") {
+                    "eth_getCode" => json!("0x6080604052"),
+                    "eth_call" => {
+                        let data = call["params"][0]["input"].as_str().unwrap_or("");
+                        if data.starts_with("0xf6c00927") {
+                            json!(format!("0x{}", alloy::primitives::hex::encode(&get_pool_result)))
+                        } else if data.starts_with("0xf94d4668") {
+                            json!(format!(
+                                "0x{}",
+                                alloy::primitives::hex::encode(&pool_tokens_response)
+                            ))
+                        } else {
+                            json!("0x")
+                        }
+                    }
+                    _ => json!("0x"),
+                };
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": result,
+                }))
+            })
+            .mount(&server)
+            .await;
+        let rpc = RpcClient::from_urls(&[&server.uri()], 43114).unwrap();
+        (server, rpc)
+    }
+
+    fn balancer_pool() -> DiscoveredPool {
+        DiscoveredPool::new(
+            address!("1111111111111111111111111111111111111111"),
+            address!("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+            address!("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+            0,
+            DexType::Balancer,
+            100,
+        )
+        .with_factory(Some(address!("2222222222222222222222222222222222222222")))
+        .with_pool_id(Some([0x5cu8; 32]))
+    }
+
+    #[tokio::test]
+    async fn balancer_validation_verifies_pool_id_binding_and_balances() {
+        let pool = balancer_pool();
+        let response = encode_get_pool_tokens(&[pool.token0, pool.token1], &[1_000, 2_000]);
+        let (_server, rpc) = balancer_mock_rpc(pool.address, response).await;
+        let outcome = validate_pool(&rpc, &pool, 500, None).await;
+        assert_eq!(
+            outcome.state,
+            ValidationState::Verified,
+            "reason: {:?}",
+            outcome.reason
+        );
+        let balance0 = outcome
+            .metrics
+            .iter()
+            .find(|m| m.metric == "balance0")
+            .unwrap();
+        assert_eq!(balance0.value, Some(1_000.0));
+        let balance1 = outcome
+            .metrics
+            .iter()
+            .find(|m| m.metric == "balance1")
+            .unwrap();
+        assert_eq!(balance1.value, Some(2_000.0));
+    }
+
+    #[tokio::test]
+    async fn balancer_validation_rejects_address_mismatch() {
+        let pool = balancer_pool();
+        let response = encode_get_pool_tokens(&[pool.token0, pool.token1], &[1_000, 2_000]);
+        let (_server, rpc) = balancer_mock_rpc(
+            address!("9999999999999999999999999999999999999999"),
+            response,
+        )
+        .await;
+        let outcome = validate_pool(&rpc, &pool, 500, None).await;
+        assert_eq!(outcome.state, ValidationState::Rejected);
+        assert!(outcome
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("registered to a different address"));
+    }
+
+    #[tokio::test]
+    async fn balancer_validation_fails_closed_on_malformed_balances() {
+        let pool = balancer_pool();
+        // Truncated: the second balance word is missing.
+        let mut response = encode_get_pool_tokens(&[pool.token0, pool.token1], &[1_000, 2_000]);
+        response.truncate(response.len() - 32);
+        let (_server, rpc) = balancer_mock_rpc(pool.address, response).await;
+        let outcome = validate_pool(&rpc, &pool, 500, None).await;
+        assert_eq!(outcome.state, ValidationState::Rejected);
+        assert!(outcome.reason.as_deref().unwrap().contains("balance1 decode"));
+
+        // Balance count does not match token count.
+        let response = encode_get_pool_tokens(&[pool.token0, pool.token1], &[1_000]);
+        let (_server, rpc) = balancer_mock_rpc(pool.address, response).await;
+        let outcome = validate_pool(&rpc, &pool, 500, None).await;
+        assert_eq!(outcome.state, ValidationState::Rejected);
+        assert!(outcome
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("balance count does not match"));
+
+        // Empty response: no invented zero reserves.
+        let (_server, rpc) = balancer_mock_rpc(pool.address, Vec::new()).await;
+        let outcome = validate_pool(&rpc, &pool, 500, None).await;
+        assert_eq!(outcome.state, ValidationState::Rejected);
+    }
+
     #[test]
     fn quote_probes_cover_both_directions_without_inventing_a_route() {
         let pool = DiscoveredPool::new(
@@ -983,7 +1180,7 @@ mod tests {
                 },
             );
         }
-        let metric = onchain_tvl_metric(&state, &prices, &tokens, 500).unwrap();
+        let metric = onchain_tvl_metric(&state, &prices, &tokens, 500, 0, 0).unwrap();
         assert_eq!(metric.metric, "tvl_usd_onchain");
         assert_eq!(metric.value, Some(40.0));
         assert!(metric
@@ -991,6 +1188,125 @@ mod tests {
             .as_deref()
             .unwrap()
             .contains("defillama@101"));
+    }
+
+    #[test]
+    fn stale_or_unknown_token_prices_suppress_onchain_tvl() {
+        let pool = DiscoveredPool::new(
+            address!("4444444444444444444444444444444444444444"),
+            address!("5555555555555555555555555555555555555555"),
+            address!("6666666666666666666666666666666666666666"),
+            30,
+            DexType::UniswapV2,
+            100,
+        );
+        let info: PoolInfo = pool.clone().into();
+        let state = PoolState::UniswapV2(UniswapV2PoolState {
+            info,
+            reserve0: 10,
+            reserve1: 20,
+        });
+        let mut tokens = TokenCache::default();
+        for token in [pool.token0, pool.token1] {
+            tokens.upsert_meta(
+                token,
+                crate::cache::CachedToken {
+                    symbol: "T".to_string(),
+                    decimals: Some(0),
+                    name: None,
+                    icon_url: None,
+                },
+            );
+        }
+        let fresh = HashMap::from([
+            (
+                pool.token0,
+                TokenPrice {
+                    usd: 2.0,
+                    timestamp: 1_000,
+                    source: "defillama",
+                },
+            ),
+            (
+                pool.token1,
+                TokenPrice {
+                    usd: 1.0,
+                    timestamp: 1_000,
+                    source: "defillama",
+                },
+            ),
+        ]);
+        // Within the age limit the metric is published.
+        assert!(onchain_tvl_metric(&state, &fresh, &tokens, 500, 1_300, 600).is_some());
+        // One stale price suppresses the whole metric.
+        assert!(onchain_tvl_metric(&state, &fresh, &tokens, 500, 1_601, 600).is_none());
+        // Unknown timestamps (0) are never treated as fresh.
+        let unknown = HashMap::from([
+            (
+                pool.token0,
+                TokenPrice {
+                    usd: 2.0,
+                    timestamp: 0,
+                    source: "defillama",
+                },
+            ),
+            (
+                pool.token1,
+                TokenPrice {
+                    usd: 1.0,
+                    timestamp: 1_000,
+                    source: "defillama",
+                },
+            ),
+        ]);
+        assert!(onchain_tvl_metric(&state, &unknown, &tokens, 500, 1_300, 600).is_none());
+        // Zero disables the freshness rule.
+        assert!(onchain_tvl_metric(&state, &unknown, &tokens, 500, 9_999, 0).is_some());
+    }
+
+    #[test]
+    fn quote_probes_cover_multiple_amounts_and_directions() {
+        let pool = DiscoveredPool::new(
+            address!("1111111111111111111111111111111111111111"),
+            address!("2222222222222222222222222222222222222222"),
+            address!("3333333333333333333333333333333333333333"),
+            3000,
+            DexType::UniswapV2,
+            100,
+        );
+        let info: PoolInfo = pool.into();
+        let state = PoolState::UniswapV2(UniswapV2PoolState {
+            info,
+            reserve0: 1_000_000_000_000,
+            reserve1: 2_000_000_000_000,
+        });
+        let amounts = [1_000u128, 1_000_000u128, 50_000_000u128];
+        let mut probes = Vec::new();
+        for amount in amounts {
+            probes.extend(quote_probes_from_state(
+                43114,
+                &state,
+                amount,
+                500,
+                Some("0xabc".to_string()),
+                "amm_v2",
+            ));
+        }
+        assert_eq!(probes.len(), amounts.len() * 2);
+        for amount in amounts {
+            let matching: Vec<_> = probes
+                .iter()
+                .filter(|probe| probe.amount_in == amount.to_string())
+                .collect();
+            assert_eq!(matching.len(), 2, "both directions for amount {amount}");
+            assert_ne!(matching[0].direction, matching[1].direction);
+        }
+        // Distinct amounts produce distinct evidence rows, never overwrites.
+        let unique: std::collections::HashSet<_> = probes
+            .iter()
+            .map(|probe| (probe.direction.clone(), probe.amount_in.clone()))
+            .collect();
+        assert_eq!(unique.len(), probes.len());
     }
 
     #[test]

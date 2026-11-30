@@ -41,7 +41,8 @@ selector!(INF_CL_LIQUIDITY, "getLiquidity(bytes32)"); // 0xfa6793d5 — Pancake 
 
 // ── Balancer V2 vault ────────────────────────────────────────────────────
 
-selector!(BALANCER_GET_POOL, "getPool(address)"); // 0xbbe4f6db
+selector!(BALANCER_GET_POOL_BY_ID, "getPool(bytes32)"); // 0xf6c00927 — Vault: poolId → (address, specialization)
+selector!(BALANCER_GET_POOL_ID, "getPoolId()"); // 0x38fff2d0 — Balancer V2 pool contract → bytes32
 selector!(GET_POOL_TOKENS, "getPoolTokens(bytes32)"); // 0xf94d4668
 selector!(GET_NORMALIZED_WEIGHTS, "getNormalizedWeights()"); // 0xf89f27ed
 selector!(GET_SWAP_FEE_PERCENTAGE, "getSwapFeePercentage()"); // 0x55c67628
@@ -120,7 +121,8 @@ mod tests {
             ("ticks(int24)", &V3_TICKS, "f30dba93"),
             ("getSlot0(bytes32)", &INF_CL_SLOT0, "c815641c"),
             ("getLiquidity(bytes32)", &INF_CL_LIQUIDITY, "fa6793d5"),
-            ("getPool(address)", &BALANCER_GET_POOL, "bbe4f6db"),
+            ("getPool(bytes32)", &BALANCER_GET_POOL_BY_ID, "f6c00927"),
+            ("getPoolId()", &BALANCER_GET_POOL_ID, "38fff2d0"),
             ("getPoolTokens(bytes32)", &GET_POOL_TOKENS, "f94d4668"),
             (
                 "getNormalizedWeights()",

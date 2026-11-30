@@ -1437,29 +1437,46 @@ impl PoolManager {
             anyhow::bail!("balancer getPoolTokens returned too short data");
         }
 
-        // ABI decode: (address[], uint256[], uint256)
-        let tokens_offset = U256::from_be_slice(&return_data[..32]);
-        let balances_offset = U256::from_be_slice(&return_data[32..64]);
-        let tokens_len_offset = 32 + tokens_offset.as_limbs()[0] as usize;
-        let token_count =
-            U256::from_be_slice(&return_data[tokens_len_offset..tokens_len_offset + 32]);
-        let token_count = token_count.as_limbs()[0] as usize;
-
-        let tokens_start = tokens_len_offset + 32;
-        let mut tokens = Vec::with_capacity(token_count);
-        for i in 0..token_count {
-            let off = tokens_start + i * 32;
-            if let Some(addr) = abi_decode_address(return_data.as_ref(), off) {
-                tokens.push(addr);
-            }
+        // ABI decode: (address[], uint256[], uint256). Standard head offsets
+        // point at each array's length word; every read is bounds-checked so
+        // a malformed response fails closed instead of panicking or inventing
+        // zero balances.
+        let tokens_offset = U256::from_be_slice(&return_data[..32]).as_limbs()[0] as usize;
+        let balances_offset = U256::from_be_slice(&return_data[32..64]).as_limbs()[0] as usize;
+        if tokens_offset % 32 != 0 || balances_offset % 32 != 0 {
+            anyhow::bail!("balancer getPoolTokens offsets are unaligned");
+        }
+        let count_word = |offset: usize| -> anyhow::Result<usize> {
+            let word = return_data
+                .get(offset..offset + 32)
+                .ok_or_else(|| anyhow::anyhow!("balancer getPoolTokens truncated array head"))?;
+            Ok(U256::from_be_slice(word).as_limbs()[0] as usize)
+        };
+        let token_count = count_word(tokens_offset)?;
+        let balance_count = count_word(balances_offset)?;
+        if balance_count != token_count {
+            anyhow::bail!("balancer getPoolTokens balance count does not match token count");
         }
 
-        let balances_start = 64 + balances_offset.as_limbs()[0] as usize + 32;
-        let mut balances = Vec::with_capacity(token_count);
+        let tokens_start = tokens_offset + 32;
+        let mut tokens = Vec::with_capacity(token_count.min(8));
+        for i in 0..token_count {
+            let off = tokens_start + i * 32;
+            let Some(addr) = abi_decode_address(return_data.as_ref(), off) else {
+                anyhow::bail!("balancer getPoolTokens truncated token array");
+            };
+            tokens.push(addr);
+        }
+
+        let balances_start = balances_offset + 32;
+        let mut balances = Vec::with_capacity(token_count.min(8));
         for i in 0..token_count {
             let off = balances_start + i * 32;
-            let bal = U256::from_be_slice(&return_data[off..off + 32]);
-            balances.push(bal.as_limbs()[0] as u128);
+            let word = return_data
+                .get(off..off + 32)
+                .ok_or_else(|| anyhow::anyhow!("balancer getPoolTokens truncated balance array"))?;
+            let bal = U256::from_be_slice(word);
+            balances.push(u128::try_from(bal).unwrap_or(u128::MAX));
         }
 
         if balances.len() < 2 {

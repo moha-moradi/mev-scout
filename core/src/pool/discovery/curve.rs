@@ -120,6 +120,7 @@ pub(crate) async fn scan_curve_batch(ctx: &ScanContext<'_>) -> ScanBatchResult {
                             pool_id: None,
                             tokens: None,
                             first_seen_block: pool.creation_block,
+                            last_seen_block: 0,
                         });
                         out.factory_pools.entry(addr).or_insert(pool);
                     }

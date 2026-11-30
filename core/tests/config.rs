@@ -126,6 +126,7 @@ fn test_discover_v3_pipeline() {
         volume_usd_24h: None,
         volume_usd_30d: None,
         protocol_params: None,
+        last_activity_block: None,
     };
 
     let info: PoolInfo = dp.into();

@@ -744,3 +744,114 @@ fn views_are_read_only() {
         assert!(result.is_err(), "{view} must be read-only");
     }
 }
+
+fn fully_capable_evidence(key: &PoolKey, obs: i64) -> ValidationEvidence {
+    verified_evidence(
+        key,
+        obs,
+        vec![
+            cap(key, "state_init", CapabilityState::Verified),
+            cap(key, "quote_math", CapabilityState::Verified),
+            cap(key, "swap_replay", CapabilityState::Verified),
+        ],
+        metrics(obs, None),
+    )
+}
+
+#[test]
+fn multiple_amounts_and_directions_create_distinct_quoteable_scopes() {
+    let path = temp_db("multi-amount");
+    let store = SqliteStore::open_with_chain_id(&path, 43114).unwrap();
+    let pool = test_pool(
+        address!("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab"),
+        DexType::UniswapV2,
+    );
+    let key = seed_pool(&store, &pool, "onchain");
+    let obs = seed_observation(&store, &key);
+    store
+        .record_validation_evidence(&fully_capable_evidence(&key, obs))
+        .unwrap();
+
+    let mut probe_ids = Vec::new();
+    for amount in ["1000", "1000000", "50000000"] {
+        for direction in ["token0->token1", "token1->token0"] {
+            let mut p = probe(&key, 500);
+            p.amount_in = amount.to_string();
+            p.direction = direction.to_string();
+            probe_ids.push(store.record_quote_probe(&p).unwrap());
+        }
+    }
+    store.refresh_quote_probe_freshness(500, 0).unwrap();
+
+    let scopes = store.quoteable_scopes().unwrap();
+    assert_eq!(scopes.len(), 6, "2 directions x 3 amounts");
+    let unique: std::collections::HashSet<_> = scopes
+        .iter()
+        .map(|s| (s.direction.clone(), s.amount_in.clone()))
+        .collect();
+    assert_eq!(unique.len(), 6);
+    assert_eq!(store.quoteable_pool_keys().unwrap(), vec![key.to_string()]);
+
+    // Every probe is retained as separate evidence, never overwritten.
+    let conn = Connection::open(&path).unwrap();
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pool_quote_probe WHERE pool_key=?1",
+            params![key.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 6);
+}
+
+#[test]
+fn probes_at_different_blocks_keep_freshness_scoped_to_the_newer_block() {
+    let path = temp_db("multi-block");
+    let store = SqliteStore::open_with_chain_id(&path, 43114).unwrap();
+    let pool = test_pool(
+        address!("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaac"),
+        DexType::UniswapV2,
+    );
+    let key = seed_pool(&store, &pool, "onchain");
+    let obs = seed_observation(&store, &key);
+    store
+        .record_validation_evidence(&fully_capable_evidence(&key, obs))
+        .unwrap();
+
+    let old_probe = store.record_quote_probe(&probe(&key, 400)).unwrap();
+    let new_probe = store.record_quote_probe(&probe(&key, 500)).unwrap();
+    store.refresh_quote_probe_freshness(500, 0).unwrap();
+
+    // The older probe is stale; the newer one keeps the pool Quoteable.
+    let conn = Connection::open(&path).unwrap();
+    let old_state: String = conn
+        .query_row(
+            "SELECT state FROM pool_quote_probe WHERE probe_id=?1",
+            params![old_probe],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(old_state, "stale");
+    let scopes = store.quoteable_scopes().unwrap();
+    assert_eq!(scopes.len(), 1);
+    assert_eq!(scopes[0].probe_id, new_probe);
+    assert_eq!(scopes[0].block_number, 500);
+
+    // A lag policy that still covers the old block revives both probes.
+    store.refresh_quote_probe_freshness(500, 100).unwrap();
+    assert_eq!(store.quoteable_scopes().unwrap().len(), 2);
+
+    // Advancing the head beyond both blocks suspends readiness without
+    // deleting any evidence row.
+    store.refresh_quote_probe_freshness(600, 0).unwrap();
+    assert!(store.quoteable_pool_keys().unwrap().is_empty());
+    let retained: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pool_quote_probe WHERE pool_key=?1",
+            params![key.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(retained, 2);
+    assert_eq!(store.list_discovered_pools().unwrap().len(), 1);
+}

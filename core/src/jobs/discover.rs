@@ -81,7 +81,11 @@ pub struct DiscoverOpts {
     pub validate_onchain: bool,
     pub validate_only: bool,
     pub quote_probe_amount: u64,
+    /// Additional probe amounts; empty means only `quote_probe_amount`.
+    pub quote_probe_amounts: Vec<u64>,
     pub quote_max_lag_blocks: u64,
+    /// Max token-price age (seconds) for on-chain TVL; zero disables the rule.
+    pub tvl_price_max_age_secs: u64,
     pub json: bool,
     pub solidly_fee_bps: Option<u64>,
     pub resolve_remote_metadata: bool,
@@ -135,7 +139,9 @@ impl Default for DiscoverOpts {
             validate_onchain: true,
             validate_only: false,
             quote_probe_amount: 1_000_000,
+            quote_probe_amounts: Vec::new(),
             quote_max_lag_blocks: 0,
+            tvl_price_max_age_secs: 3600,
             json: false,
             solidly_fee_bps: None,
             resolve_remote_metadata: true,
@@ -180,7 +186,9 @@ impl DiscoverOpts {
             validate_onchain: d.validate_onchain,
             validate_only: d.validate_only,
             quote_probe_amount: d.quote_probe_amount,
+            quote_probe_amounts: d.quote_probe_amounts.clone(),
             quote_max_lag_blocks: d.quote_max_lag_blocks,
+            tvl_price_max_age_secs: d.tvl_price_max_age_secs,
             json: matches!(config.output.output, crate::types::OutputFormat::Json),
             solidly_fee_bps: d.solidly_fee_bps.map(u64::from),
             resolve_remote_metadata: d.resolve_remote_metadata,
@@ -200,6 +208,17 @@ impl DiscoverOpts {
             defillama_market: d.defillama_market,
             onchain_tvl: d.onchain_tvl,
         }
+    }
+
+    /// Effective probe amounts: the base amount plus configured extras,
+    /// deduplicated and strictly positive.
+    pub fn probe_amounts(&self) -> Vec<u64> {
+        let mut amounts = vec![self.quote_probe_amount];
+        amounts.extend(self.quote_probe_amounts.iter().copied());
+        amounts.retain(|amount| *amount > 0);
+        amounts.sort_unstable();
+        amounts.dedup();
+        amounts
     }
 }
 
@@ -790,8 +809,9 @@ async fn run_continuous_discovery(
                 head_hash_text.as_deref(),
                 chain_config.balancer_vault,
                 &venue_routers(chain_config),
-                opts.quote_probe_amount,
+                &opts.probe_amounts(),
                 opts.quote_max_lag_blocks,
+                opts.tvl_price_max_age_secs,
                 opts.rpc_concurrency,
                 &token_prices,
                 &token_cache,
@@ -1295,8 +1315,9 @@ async fn validate_discovered_universe(
     block_hash: Option<&str>,
     balancer_vault: Option<Address>,
     routers: &VenueRouters,
-    quote_probe_amount: u64,
+    quote_probe_amounts: &[u64],
     quote_max_lag_blocks: u64,
+    tvl_price_max_age_secs: u64,
     rpc_concurrency: usize,
     token_prices: &HashMap<Address, TokenPrice>,
     token_cache: &TokenCache,
@@ -1307,6 +1328,10 @@ async fn validate_discovered_universe(
     }
     let chain_id = cache.chain_id();
     let hash = block_hash.map(str::to_string);
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
     let mut verified = 0usize;
     let mut probes = Vec::new();
     let mut stream = futures::stream::iter(pools.iter())
@@ -1329,6 +1354,38 @@ async fn validate_discovered_universe(
                     block_number: Some(block),
                     source: "onchain",
                     provenance: Some("creation_block within discovery window".to_string()),
+                });
+                // Recent-activity evidence: the newest swap/activity log seen
+                // for this pool during discovery scans. Absence means "no
+                // activity observed in the scanned window", not "inactive".
+                let recent_activity = pool
+                    .last_activity_block
+                    .map(|activity| activity >= window_from)
+                    .unwrap_or(false);
+                if let Some(activity_block) = pool.last_activity_block {
+                    outcome.metrics.push(ObservedMetric {
+                        metric: "last_activity_block",
+                        value: Some(activity_block as f64),
+                        value_text: Some(activity_block.to_string()),
+                        block_number: Some(activity_block),
+                        source: "onchain",
+                        provenance: Some("swap/activity log observed in discovery scan".to_string()),
+                    });
+                }
+                outcome.metrics.push(ObservedMetric {
+                    metric: "recent_activity",
+                    value: Some(recent_activity as u8 as f64),
+                    value_text: Some(recent_activity.to_string()),
+                    block_number: Some(block),
+                    source: "onchain",
+                    provenance: Some(
+                        if pool.last_activity_block.is_some() {
+                            "activity log within discovery window"
+                        } else {
+                            "no activity log observed in scanned window"
+                        }
+                        .to_string(),
+                    ),
                 });
                 if let Some(tvl) = pool.tvl_usd {
                     outcome.metrics.push(ObservedMetric {
@@ -1356,9 +1413,14 @@ async fn validate_discovered_universe(
                     reason: Some(execution_reason.to_string()),
                 });
                 if let Some(state) = state.as_ref() {
-                    if let Some(metric) =
-                        onchain_tvl_metric(state, token_prices, token_cache, block)
-                    {
+                    if let Some(metric) = onchain_tvl_metric(
+                        state,
+                        token_prices,
+                        token_cache,
+                        block,
+                        now_secs,
+                        tvl_price_max_age_secs,
+                    ) {
                         outcome.metrics.push(metric);
                     }
                 }
@@ -1376,14 +1438,16 @@ async fn validate_discovered_universe(
     while let Some(result) = stream.next().await {
         if let Some((key, observation_id, outcome, state, verified_this, scope)) = result? {
             if let Some(state) = state.as_ref() {
-                probes.extend(quote_probes_from_state(
-                    chain_id,
-                    state,
-                    quote_probe_amount as u128,
-                    block,
-                    hash.clone(),
-                    scope,
-                ));
+                for amount in quote_probe_amounts {
+                    probes.extend(quote_probes_from_state(
+                        chain_id,
+                        state,
+                        *amount as u128,
+                        block,
+                        hash.clone(),
+                        scope,
+                    ));
+                }
             }
             let evidence = outcome.into_evidence(key, observation_id);
             cache.record_validation_evidence(&evidence)?;
@@ -1438,6 +1502,10 @@ pub async fn job_discover(
     anyhow::ensure!(
         opts.quote_probe_amount > 0,
         "quote_probe_amount must be greater than zero"
+    );
+    anyhow::ensure!(
+        opts.quote_probe_amounts.iter().all(|amount| *amount > 0),
+        "quote_probe_amounts entries must be greater than zero"
     );
     anyhow::ensure!(
         !(opts.is_time_range && opts.is_cursor),
@@ -1699,8 +1767,9 @@ pub async fn job_discover(
             head_hash_text.as_deref(),
             chain_config.balancer_vault,
             &venue_routers(&chain_config),
-            opts.quote_probe_amount,
+            &opts.probe_amounts(),
             opts.quote_max_lag_blocks,
+            opts.tvl_price_max_age_secs,
             opts.rpc_concurrency,
             &token_prices,
             &token_cache,
@@ -2051,20 +2120,40 @@ pub async fn job_discover(
     }
 
     // Stage 4: attach protocol-correct on-chain evidence, scoped quote probes,
-    // and readiness flags while retaining every Master row.
-    if !is_remote_only && opts.validate_onchain {
+    // and readiness flags while retaining every Master row. Remote-only
+    // bootstrap candidates are validated against the current canonical head
+    // too, so external rows become authoritative only through on-chain proof.
+    if opts.validate_onchain {
+        let (validation_hash, window_from) = if is_remote_only {
+            let hash = match rpc.get_block_hash(to).await {
+                Ok(hash) => Some(format!("{hash:?}")),
+                Err(error) => {
+                    tracing::warn!(
+                        block = to,
+                        "remote-only validation head hash unavailable; continuing without reorg provenance: {error:#}"
+                    );
+                    None
+                }
+            };
+            // Remote rows carry unknown creation blocks; no scanned window
+            // exists, so nothing counts as a recent creation.
+            (hash, to)
+        } else {
+            (head_hash_text.clone(), from)
+        };
         let token_prices = token_prices_for_pools(chain_name, &pools, opts.onchain_tvl).await;
         if let Err(error) = validate_discovered_universe(
             &rpc,
             &cache,
             &pools,
-            from,
+            window_from,
             to,
-            head_hash_text.as_deref(),
+            validation_hash.as_deref(),
             chain_config.balancer_vault,
             &venue_routers(&chain_config),
-            opts.quote_probe_amount,
+            &opts.probe_amounts(),
             opts.quote_max_lag_blocks,
+            opts.tvl_price_max_age_secs,
             opts.rpc_concurrency,
             &token_prices,
             &token_cache,
@@ -2076,7 +2165,7 @@ pub async fn job_discover(
             progress.log(&format!("Stage 4 validation incomplete: {error:#}"));
         }
     } else {
-        progress.log("Stage 4 validation skipped for remote-only or disabled validation");
+        progress.log("Stage 4 validation disabled by configuration");
     }
 
     progress.log(&format!(
@@ -2834,5 +2923,193 @@ mod tests {
             ranked[3].address,
             address!("4444444444444444444444444444444444444444")
         );
+    }
+
+    #[test]
+    fn probe_amounts_merge_base_and_extras_without_duplicates() {
+        let opts = DiscoverOpts {
+            quote_probe_amount: 1_000_000,
+            quote_probe_amounts: vec![500, 1_000_000, 2_000_000, 0],
+            ..Default::default()
+        };
+        assert_eq!(opts.probe_amounts(), vec![500, 1_000_000, 2_000_000]);
+        let default = DiscoverOpts::default();
+        assert_eq!(default.probe_amounts(), vec![1_000_000]);
+    }
+
+    /// Remote/bootstrap candidates must pass the same on-chain validation as
+    /// locally scanned pools: verified only with contract evidence, otherwise
+    /// retained as provisional Master rows.
+    #[tokio::test]
+    async fn external_candidates_gain_authority_only_through_onchain_validation() {
+        use crate::progress::NoopProgress;
+        use serde_json::{json, Value};
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let t0 = address!("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let t1 = address!("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+        let word = |addr: Address| {
+            let mut w = [0u8; 32];
+            w[12..].copy_from_slice(addr.as_slice());
+            format!("0x{}", alloy::primitives::hex::encode(w))
+        };
+        let reserves = {
+            let mut data = Vec::new();
+            for value in [1_000_000_000_000u128, 2_000_000_000_000u128, 1u128] {
+                data.extend_from_slice(&alloy::primitives::U256::from(value).to_be_bytes::<32>());
+            }
+            format!("0x{}", alloy::primitives::hex::encode(data))
+        };
+
+        let server = MockServer::start().await;
+        let (reserves_ok, word_t0, word_t1) = (reserves, word(t0), word(t1));
+        Mock::given(method("POST"))
+            .respond_with(move |request: &wiremock::Request| {
+                let call: Value = serde_json::from_slice(&request.body).unwrap();
+                let id = call["id"].clone();
+                let result = match call["method"].as_str().unwrap_or("") {
+                    "eth_getCode" => json!("0x6080604052"),
+                    "eth_call" => {
+                        let data = call["params"][0]["input"].as_str().unwrap_or("");
+                        if data.starts_with("0x0dfe1681") {
+                            json!(word_t0)
+                        } else if data.starts_with("0xd21220a7") {
+                            json!(word_t1)
+                        } else if data.starts_with("0x0902f1ac") {
+                            json!(reserves_ok)
+                        } else {
+                            json!("0x")
+                        }
+                    }
+                    _ => json!("0x"),
+                };
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": result,
+                }))
+            })
+            .mount(&server)
+            .await;
+        let rpc = RpcClient::from_urls(&[&server.uri()], 43114).unwrap();
+
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "mev_scout_external_validation_{}_{nonce}.sqlite",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let cache = SqliteStore::open_with_chain_id(&path, 43114).unwrap();
+
+        let pool = DiscoveredPool::new(
+            address!("1111111111111111111111111111111111111111"),
+            t0,
+            t1,
+            30,
+            DexType::UniswapV2,
+            0,
+        );
+        cache
+            .record_discovered_pool(&pool, "remote", "remote_scan", "external", None)
+            .unwrap();
+        let key = PoolKey::from_pool_info(43114, &pool.clone().into());
+
+        validate_discovered_universe(
+            &rpc,
+            &cache,
+            &[pool.clone()],
+            500,
+            500,
+            Some("0xabc"),
+            None,
+            &VenueRouters::default(),
+            &[1_000, 1_000_000],
+            0,
+            3600,
+            2,
+            &HashMap::new(),
+            &TokenCache::default(),
+            &NoopProgress,
+        )
+        .await
+        .unwrap();
+
+        let status = cache.pool_stage4_status(&key).unwrap().unwrap();
+        assert_eq!(status.validation_state, "verified");
+        assert!(status.quoteable);
+        // Both configured amounts produced scoped probes in both directions.
+        let scopes = cache.quoteable_scopes().unwrap();
+        assert_eq!(scopes.len(), 4);
+        // Recent-activity evidence is recorded even without activity logs.
+        let conn = cache.raw_connection_for_test();
+        let (value, provenance): (f64, String) = conn
+            .query_row(
+                "SELECT m.value, m.provenance FROM observation_metric m
+                 JOIN pool_observation o ON o.id = m.observation_id
+                 WHERE o.pool_key = ?1 AND m.metric = 'recent_activity'
+                 ORDER BY m.observed_at DESC LIMIT 1",
+                rusqlite::params![key.to_string()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(value, 0.0);
+        assert!(provenance.contains("no activity log"));
+        drop(conn);
+
+        // A candidate with no contract code stays rejected, never verified,
+        // and its Master row is retained.
+        let dead_server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(|request: &wiremock::Request| {
+                let call: Value = serde_json::from_slice(&request.body).unwrap();
+                let id = call["id"].clone();
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": "0x",
+                }))
+            })
+            .mount(&dead_server)
+            .await;
+        let dead_rpc = RpcClient::from_urls(&[&dead_server.uri()], 43114).unwrap();
+        let dead_pool = DiscoveredPool::new(
+            address!("2222222222222222222222222222222222222222"),
+            t0,
+            t1,
+            30,
+            DexType::UniswapV2,
+            0,
+        );
+        cache
+            .record_discovered_pool(&dead_pool, "remote", "remote_scan", "external", None)
+            .unwrap();
+        let dead_key = PoolKey::from_pool_info(43114, &dead_pool.clone().into());
+        validate_discovered_universe(
+            &dead_rpc,
+            &cache,
+            &[dead_pool],
+            500,
+            500,
+            None,
+            None,
+            &VenueRouters::default(),
+            &[1_000_000],
+            0,
+            3600,
+            2,
+            &HashMap::new(),
+            &TokenCache::default(),
+            &NoopProgress,
+        )
+        .await
+        .unwrap();
+        let dead_status = cache.pool_stage4_status(&dead_key).unwrap().unwrap();
+        assert_eq!(dead_status.validation_state, "rejected");
+        assert!(!dead_status.quoteable);
+        assert_eq!(cache.list_discovered_pools().unwrap().len(), 2);
     }
 }

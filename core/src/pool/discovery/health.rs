@@ -112,24 +112,24 @@ pub(super) fn probe_alive(dex_type: &DexType, bytes: &[u8]) -> bool {
         | DexType::Curve => bytes.len() >= 32 && !bytes[..32].iter().all(|b| *b == 0),
         DexType::Balancer => {
             // getPoolTokens: (address[], uint256[] balances, uint256) — decode
-            // the balances dynamic array and check any balance is non-zero.
+            // the balances dynamic array at its standard ABI head offset and
+            // check any balance is non-zero.
             if bytes.len() < 96 {
                 return false;
             }
             let balances_offset = U256::from_be_slice(&bytes[32..64]).as_limbs()[0] as usize;
-            let token_count_offset = 64 + balances_offset;
-            if token_count_offset + 32 > bytes.len() {
+            if balances_offset % 32 != 0 {
                 return false;
             }
-            let token_count =
-                U256::from_be_slice(&bytes[token_count_offset..token_count_offset + 32]).as_limbs()
-                    [0] as usize;
-            let balances_start = token_count_offset + 32;
-            for j in 0..token_count {
+            let Some(count_word) = bytes.get(balances_offset..balances_offset + 32) else {
+                return false;
+            };
+            let balance_count = U256::from_be_slice(count_word).as_limbs()[0] as usize;
+            let balances_start = balances_offset + 32;
+            for j in 0..balance_count {
                 let off = balances_start + j * 32;
-                if off + 32 <= bytes.len() {
-                    let bal = U256::from_be_slice(&bytes[off..off + 32]);
-                    if !bal.is_zero() {
+                if let Some(word) = bytes.get(off..off + 32) {
+                    if !U256::from_be_slice(word).is_zero() {
                         return true;
                     }
                 }

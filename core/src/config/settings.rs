@@ -155,9 +155,17 @@ pub struct DiscoverConfig {
     /// Raw token amount used for scoped quote probes (default: 1,000,000).
     #[serde(default = "default_quote_probe_amount")]
     pub quote_probe_amount: u64,
+    /// Additional raw token amounts probed per direction. Empty probes only
+    /// `quote_probe_amount`; each amount creates its own scoped probe.
+    #[serde(default)]
+    pub quote_probe_amounts: Vec<u64>,
     /// Maximum quote-probe lag in blocks; zero requires the discovery head.
     #[serde(default)]
     pub quote_max_lag_blocks: u64,
+    /// Maximum age (seconds) of a token price used for on-chain TVL.
+    /// Zero disables the freshness rule; stale prices suppress the TVL metric.
+    #[serde(default = "default_tvl_price_max_age_secs")]
+    pub tvl_price_max_age_secs: u64,
     /// Minimum USD TVL for explorer-style ranking (default: 25000).
     /// Applied when remote/hybrid sourcing is active; ignored for pure onchain.
     #[serde(default = "default_discover_min_tvl")]
@@ -510,6 +518,9 @@ fn default_discover_min_tvl() -> f64 {
 fn default_discover_max_pools() -> usize {
     1000
 }
+fn default_tvl_price_max_age_secs() -> u64 {
+    3600
+}
 fn default_receipt_batch_blocks() -> u64 {
     4
 }
@@ -701,7 +712,9 @@ impl Default for DiscoverConfig {
             validate_onchain: true,
             validate_only: false,
             quote_probe_amount: default_quote_probe_amount(),
+            quote_probe_amounts: Vec::new(),
             quote_max_lag_blocks: 0,
+            tvl_price_max_age_secs: default_tvl_price_max_age_secs(),
             min_tvl: default_discover_min_tvl(),
             max_pools: default_discover_max_pools(),
             resolve_remote_metadata: true,

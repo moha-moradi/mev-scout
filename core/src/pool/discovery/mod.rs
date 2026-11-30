@@ -44,6 +44,9 @@ pub(crate) struct PoolHit {
     pub(crate) tokens: Option<(Address, Address)>,
     /// Lowest block the pool was seen at.
     pub(crate) first_seen_block: u64,
+    /// Highest block a swap/activity event was observed for this pool.
+    /// Zero means no activity log was seen (creation-only evidence).
+    pub(crate) last_seen_block: u64,
 }
 
 /// DEX activity event hits keyed by pool address — shared across per-DEX scanners.
@@ -228,6 +231,11 @@ pub struct DiscoveredPool {
     /// (Metric `poolId`, Fluid `dexId`, Infinity `parameters`, ...).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protocol_params: Option<serde_json::Value>,
+    /// Highest block a swap/activity event was observed for this pool during
+    /// discovery scans. `None` means no activity log was seen (creation-only
+    /// or remote-only evidence); it is never an on-chain authority claim.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_activity_block: Option<u64>,
 }
 
 macro_rules! merge_option {
@@ -270,6 +278,7 @@ impl DiscoveredPool {
             volume_usd_24h: None,
             volume_usd_30d: None,
             protocol_params: None,
+            last_activity_block: None,
         }
     }
 
@@ -335,6 +344,10 @@ impl DiscoveredPool {
     }
     pub fn with_protocol_params(mut self, v: serde_json::Value) -> Self {
         self.protocol_params = Some(v);
+        self
+    }
+    pub fn with_last_activity_block(mut self, v: Option<u64>) -> Self {
+        self.last_activity_block = v.filter(|block| *block > 0);
         self
     }
 
@@ -405,6 +418,11 @@ impl DiscoveredPool {
         merge_option!(self, other, volume_usd_24h);
         merge_option!(self, other, volume_usd_30d);
         merge_option!(self, other, protocol_params);
+        // Activity evidence is monotone: keep the newest observed activity.
+        self.last_activity_block = match (self.last_activity_block, other.last_activity_block) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        };
     }
 }
 
@@ -468,6 +486,7 @@ impl From<PoolInfo> for DiscoveredPool {
             volume_usd_24h: info.volume_usd_24h,
             volume_usd_30d: info.volume_usd_30d,
             protocol_params: None,
+            last_activity_block: None,
         }
     }
 }
@@ -491,10 +510,12 @@ fn process_discovery_log(
             pool_id: candidate.pool_id,
             tokens: candidate.tokens,
             first_seen_block: block_num,
+            last_seen_block: block_num,
         });
         if block_num > 0 && block_num < entry.first_seen_block {
             entry.first_seen_block = block_num;
         }
+        entry.last_seen_block = entry.last_seen_block.max(block_num);
     }
 }
 
@@ -801,7 +822,8 @@ impl ScanBatchResult {
         self.active_blocks.extend(other.active_blocks);
         self.errors.extend(other.errors);
         for (addr, hit) in other.pool_hits {
-            self.pool_hits.entry(addr).or_insert(hit);
+            let entry = self.pool_hits.entry(addr).or_insert(hit);
+            entry.last_seen_block = entry.last_seen_block.max(hit.last_seen_block);
         }
         for (addr, pool) in other.factory_pools {
             self.factory_pools.entry(addr).or_insert(pool);
@@ -957,6 +979,7 @@ fn absorb_receipt_log(
                 pool_id: pool.pool_id,
                 tokens: None,
                 first_seen_block: pool.creation_block,
+                last_seen_block: 0,
             });
         }
         into.factory_pools.entry(addr).or_insert(pool);
@@ -1131,10 +1154,14 @@ pub async fn discover_pools(
                 pool_id: pool.pool_id,
                 tokens: None,
                 first_seen_block: pool.creation_block,
+                last_seen_block: pool.last_activity_block.unwrap_or(0),
             });
             if pool.creation_block > 0 && pool.creation_block < entry.first_seen_block {
                 entry.first_seen_block = pool.creation_block;
             }
+            entry.last_seen_block = entry
+                .last_seen_block
+                .max(pool.last_activity_block.unwrap_or(0));
             factory_pools.entry(addr).or_insert(pool);
         }
     }
@@ -1454,6 +1481,13 @@ fn build_discovery_output(
         if dp.dex_name.is_none() {
             dp.dex_name = Some(resolve_dex_name(dp.factory, &dp.dex_type.to_string()));
         }
+        if let Some(block) = pool_hits
+            .get(&dp.address)
+            .map(|hit| hit.last_seen_block)
+            .filter(|block| *block > 0)
+        {
+            dp.last_activity_block = Some(dp.last_activity_block.unwrap_or(0).max(block));
+        }
         dp.token0_symbol = symbol_results.get(&dp.token0).cloned();
         dp.token1_symbol = symbol_results.get(&dp.token1).cloned();
         resolved_addrs.insert(dp.address);
@@ -1501,6 +1535,7 @@ fn build_discovery_output(
                 .with_tick_spacing(tick_spacing.map(|ts| ts as i32))
                 .with_pool_id(pool_id)
                 .with_underlying_tokens(underlying_tokens)
+                .with_last_activity_block(pool_hits.get(&addr).map(|hit| hit.last_seen_block))
                 .with_dex_name(Some(resolve_dex_name(None, &dex_type.to_string())))
                 .with_token0_symbol(symbol_results.get(&token0).cloned())
                 .with_token1_symbol(symbol_results.get(&token1).cloned()),
@@ -1711,7 +1746,8 @@ async fn discover_pools_shard(
         active_blocks.extend(activity.active_blocks);
         scan_errors.extend(activity.errors);
         for (addr, hit) in activity.pool_hits {
-            pool_hits.entry(addr).or_insert(hit);
+            let entry = pool_hits.entry(addr).or_insert(hit);
+            entry.last_seen_block = entry.last_seen_block.max(hit.last_seen_block);
         }
 
         // ── Per-DEX factory scans, run concurrently over the coarse window ──
@@ -1745,7 +1781,8 @@ async fn discover_pools_shard(
             active_blocks.extend(result.active_blocks);
             scan_errors.extend(result.errors);
             for (addr, hit) in result.pool_hits {
-                pool_hits.entry(addr).or_insert(hit);
+                let entry = pool_hits.entry(addr).or_insert(hit);
+                entry.last_seen_block = entry.last_seen_block.max(hit.last_seen_block);
             }
             for (addr, pool) in result.factory_pools {
                 factory_pools.entry(addr).or_insert(pool);
@@ -2050,7 +2087,8 @@ pub async fn discover_pools_from_receipts(
         let outcome = outcome?;
         active_blocks.extend(outcome.batch.active_blocks);
         for (addr, hit) in outcome.batch.pool_hits {
-            pool_hits.entry(addr).or_insert(hit);
+            let entry = pool_hits.entry(addr).or_insert(hit);
+            entry.last_seen_block = entry.last_seen_block.max(hit.last_seen_block);
         }
         for (addr, pool) in outcome.batch.factory_pools {
             factory_pools.entry(addr).or_insert(pool);
@@ -2644,6 +2682,7 @@ mod tests {
                 pool_id: Some(pool_id),
                 tokens: None,
                 first_seen_block: 5,
+                last_seen_block: 9,
             },
         );
         let results = vec![metadata::PoolMetadataFetch {
@@ -2667,6 +2706,7 @@ mod tests {
         assert_eq!(out[0].underlying_tokens, Some(underlying));
         assert_eq!(out[0].pool_id, Some(pool_id));
         assert_eq!(out[0].creation_block, 5);
+        assert_eq!(out[0].last_activity_block, Some(9));
     }
 
     /// Stage 2: malformed logs must return `None`, never panic on topic indexing.
