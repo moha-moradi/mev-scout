@@ -146,15 +146,39 @@ pub(super) fn quote_leg_taxed(
     Some(gross.saturating_sub(gross.saturating_mul(out_bps) / 10_000))
 }
 
+/// Canonical same-block dedup key.
+///
+/// Singleton pools carry a full bytes32 PoolId whose synthetic EVM address is
+/// only its trailing 20 bytes; two distinct PoolIds can therefore share an
+/// address. When either leg is a singleton, the key uses full `PoolKey`s.
+/// Ordinary address pools keep the legacy `pool_a|pool_b|token_in|token_out`
+/// form so existing diagnostic keys do not churn.
+pub(super) fn canonical_dedup_key(
+    pm: &PoolManager,
+    pool_a: Address,
+    pool_b: Address,
+    token_in: Address,
+    token_out: Address,
+) -> String {
+    if let (Some(a), Some(b)) = (pm.pool_key(&pool_a), pm.pool_key(&pool_b)) {
+        let is_singleton =
+            |key: &crate::pool::PoolKey| !matches!(key, crate::pool::PoolKey::EvmPool { .. });
+        if is_singleton(&a) || is_singleton(&b) {
+            return format!("{a}|{b}|{token_in:#x}|{token_out:#x}");
+        }
+    }
+    format!("{pool_a:#x}|{pool_b:#x}|{token_in:#x}|{token_out:#x}")
+}
+
 /// Per-block dedup gate: returns `true` when the opportunity should be emitted.
 /// The same `(pool_a, pool_b, token_in, token_out)` key is emitted at most once
 /// per block unless pool reserves shift by >0.1%, which clears the gate.
 pub(super) fn dedup_arb(
-    seen: &mut HashMap<(Address, Address, Address, Address), (u128, u128)>,
+    seen: &mut HashMap<String, (u128, u128)>,
     pm: &PoolManager,
     opp: &MevOpportunity,
 ) -> bool {
-    let key = (opp.pool_a, opp.pool_b, opp.token_in, opp.token_out);
+    let key = canonical_dedup_key(pm, opp.pool_a, opp.pool_b, opp.token_in, opp.token_out);
     check_dedup_key(seen, &key, pm, opp.pool_a, opp.pool_b)
 }
 

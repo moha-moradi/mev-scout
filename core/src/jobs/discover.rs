@@ -1390,7 +1390,9 @@ async fn validate_discovered_universe(
                         value_text: Some(activity_block.to_string()),
                         block_number: Some(activity_block),
                         source: "onchain",
-                        provenance: Some("swap/activity log observed in discovery scan".to_string()),
+                        provenance: Some(
+                            "swap/activity log observed in discovery scan".to_string(),
+                        ),
                     });
                 }
                 outcome.metrics.push(ObservedMetric {
@@ -3305,7 +3307,10 @@ mod tests {
             .unwrap();
         cache.refresh_quote_probe_freshness(500, 0).unwrap();
         cache.admit_execution_scopes(0).unwrap();
-        assert_eq!(cache.execution_ready_pool_keys().unwrap(), vec![key.to_string()]);
+        assert_eq!(
+            cache.execution_ready_pool_keys().unwrap(),
+            vec![key.to_string()]
+        );
 
         let mut drained = HashSet::new();
         drained.insert(pool.address);

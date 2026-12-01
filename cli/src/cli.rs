@@ -334,6 +334,11 @@ pub struct LiveArgs {
     #[arg(long = "pending-backrun", help_heading = "Live")]
     pub pending_backrun: bool,
 
+    /// Treat Live as a strict read-only inventory consumer: skip the bootstrap
+    /// and in-loop discovery jobs. A separate `discover` process must own writes.
+    #[arg(long = "read-only-inventory", help_heading = "Live")]
+    pub read_only_inventory: bool,
+
     /// Enable the candidate-L amount sweep (requires `--sim state`).
     /// Overrides [paper].optimizer_sweep.
     #[arg(long = "optimizer-sweep", help_heading = "Ledger")]
@@ -357,6 +362,7 @@ impl Default for LiveArgs {
             max_quote_age_ms: None,
             require_risk_clear: false,
             pending_backrun: false,
+            read_only_inventory: false,
             optimizer_sweep: false,
         }
     }

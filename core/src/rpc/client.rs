@@ -1025,6 +1025,15 @@ impl RpcClient {
 
     /// Fetch just a block's hash (header-only, no transactions).
     pub async fn get_block_hash(&self, block_number: u64) -> anyhow::Result<B256> {
+        Ok(self.get_block_hashes(block_number).await?.0)
+    }
+
+    /// Fetch a block's own hash and its parent hash from one header request.
+    ///
+    /// Live links consecutive tips with these two values: an advanced tip whose
+    /// parent is not the block we already processed means the chain we followed
+    /// was replaced even though the height moved forward.
+    pub async fn get_block_hashes(&self, block_number: u64) -> anyhow::Result<(B256, B256)> {
         self.retry_call(
             |provider| async move {
                 let block = provider
@@ -1033,7 +1042,7 @@ impl RpcClient {
                     .await
                     .map_err(|e| anyhow::anyhow!("{}", e))?
                     .ok_or_else(|| anyhow::anyhow!("block {} not found", block_number))?;
-                Ok(block.header.hash)
+                Ok((block.header.hash, block.header.parent_hash))
             },
             ProviderScope::Any,
         )

@@ -255,6 +255,11 @@ pub struct LiveConfig {
     /// Maximum RPC attempts for one staged registry refresh; zero means unlimited.
     #[serde(default)]
     pub max_rpc_calls_per_refresh: usize,
+    /// Maximum pools staged for state initialization in one registry refresh
+    /// before RPC begins; zero means unlimited. Excess scopes are deferred with
+    /// a durable `max_pending_inits` reason and retried on a later refresh.
+    #[serde(default)]
+    pub max_pending_inits: usize,
     /// Structural manager-memory guard in MiB; zero means unlimited.
     #[serde(default)]
     pub max_manager_memory_mb: usize,
@@ -264,6 +269,10 @@ pub struct LiveConfig {
     /// Milliseconds between local incremental discovery ticks in Live.
     #[serde(default = "default_discovery_cadence_ms")]
     pub discovery_cadence_ms: u64,
+    /// Run the inventory-writing discovery job inside Live. Disable this when a
+    /// separate writer process owns discovery so Live only reads the inventory.
+    #[serde(default = "default_true")]
+    pub in_process_discovery: bool,
     /// Reject any opportunity carrying a risk flag before ledger admission.
     #[serde(default)]
     pub require_risk_clear: bool,
@@ -748,9 +757,11 @@ impl Default for LiveConfig {
             max_cycle_attempts: default_cycle_attempts(),
             max_multihop_edges_per_token: 0,
             max_rpc_calls_per_refresh: 0,
+            max_pending_inits: 0,
             max_manager_memory_mb: 0,
             registry_refresh_timeout_ms: default_registry_refresh_timeout_ms(),
             discovery_cadence_ms: default_discovery_cadence_ms(),
+            in_process_discovery: true,
             require_risk_clear: false,
             pending_backrun: false,
             pending_backrun_min_wei: None,

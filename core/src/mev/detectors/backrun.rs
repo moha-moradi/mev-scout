@@ -82,7 +82,7 @@ pub struct BackrunDetector {
     post_two: TwoHopArbDetector,
     post_multi: MultiHopArbDetector,
     /// Cross-family dedup key state (shared across transactions of the block)
-    seen: HashMap<(Address, Address, Address, Address), (u128, u128)>,
+    seen: HashMap<String, (u128, u128)>,
     /// Pre-image captured on S_{i-1} by `pre_detect`, consumed by `post_detect`.
     pre_image: Vec<MevOpportunity>,
     /// Transaction index `pre_image` was captured for.
@@ -193,8 +193,14 @@ impl BackrunDetector {
             // victim. net(pre) > 0 means the gap was already executable before
             // it, i.e. a plain arb, not a backrun.
             if net1 > U256::ZERO && net0 <= U256::ZERO {
-                let ck = k.to_check_key();
-                if check_dedup_key(&mut self.seen, &ck, ctx.pool_manager, ck.0, ck.1) {
+                let ck = super::arb_common::canonical_dedup_key(
+                    ctx.pool_manager,
+                    o.pool_a,
+                    o.pool_b,
+                    o.token_in,
+                    o.token_out,
+                );
+                if check_dedup_key(&mut self.seen, &ck, ctx.pool_manager, o.pool_a, o.pool_b) {
                     o.strategy = Strategy::Backrun;
                     o.victim_tx_index = Some(tx_index);
                     o.backrun_tx_index = None;

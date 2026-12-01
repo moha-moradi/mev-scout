@@ -47,7 +47,7 @@ const RELAX_EPS: f64 = 1e-12;
 #[derive(Debug)]
 pub struct MultiHopArbDetector {
     block_number: u64,
-    seen: std::collections::HashMap<(Address, Address, Address, Address), (u128, u128)>,
+    seen: std::collections::HashMap<String, (u128, u128)>,
     max_depth: usize,
     max_negative_cycles: usize,
     max_cycle_attempts: usize,

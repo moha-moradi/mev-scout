@@ -180,8 +180,11 @@ mev-scout live --exec anvil --blocks 8        # same path on a local Anvil fork
 | `--max-quote-age-ms <ms>` | Reject quotes older than this before ledger admission; overrides `[live].max_quote_age_ms` |
 | `--require-risk-clear` | Reject any opportunity carrying a risk flag (funding reentrancy, drift, …); overrides `[live].require_risk_clear` |
 | `--pending-backrun` | Re-quote backruns around large pending swaps with `quote_expires_at` and `victim_tx_index`; overrides `[live].pending_backrun` |
+| `--read-only-inventory` | Skip bootstrap and in-loop discovery writes; a separate `discover` process must own the inventory |
 | `--optimizer-sweep` | Enable the candidate-L amount sweep before ledger admission; requires `--sim state`, overrides `[paper].optimizer_sweep` (default off) |
 
+| Setting | Meaning |
+|---|---|
 | `[live].max_live_pools` | Maximum execution-ready pools loaded into Live; zero means unlimited |
 | `[live].max_graph_edges` | Maximum arbitrage pair-graph edges; zero means unlimited |
 | `[live].max_multihop_depth` | Maximum multi-hop cycle depth (default 4) |
@@ -189,9 +192,11 @@ mev-scout live --exec anvil --blocks 8        # same path on a local Anvil fork
 | `[live].max_cycle_attempts` | Maximum multi-hop ban/retry attempts (default 64) |
 | `[live].max_multihop_edges_per_token` | Directed multi-hop edge budget per token; zero means unlimited |
 | `[live].max_manager_memory_mb` | Structural manager-memory guard in MiB; deferred pools are logged |
-| `[live].max_rpc_calls_per_refresh` | RPC-attempt budget for one staged registry refresh |
+| `[live].max_rpc_calls_per_refresh` | RPC-attempt budget for one staged registry refresh; enforced before RPC begins |
+| `[live].max_pending_inits` | Maximum scopes staged for state initialization before RPC; excess scopes are deferred with a durable reason |
 | `[live].registry_refresh_timeout_ms` | Keep the previous manager generation if refresh exceeds this time |
 | `[live].discovery_cadence_ms` | Local incremental discovery cadence inside `live --loop` |
+| `[live].in_process_discovery` | Run the inventory-writing discovery job inside Live (default true); set false for strict writer/reader separation |
 
 The `Live` flags feed the quote gate in `split_by_quote_freshness`, which
 runs **before** `update_ledger`: expired, drifted or risk-flagged candidates
@@ -233,6 +238,11 @@ only Execution-ready scopes through a read-only inventory connection, polls
 runs local incremental discovery on `[live].discovery_cadence_ms`; external
 adapters are never on that continuous path. Bootstrap failures warn rather
 than abort — the subsequent scan reports the real problem.
+
+`--read-only-inventory`, or `[live].in_process_discovery = false`, skips both
+the bootstrap and the in-loop discovery job. In that mode a separate
+`discover` process must own inventory writes; Live itself only reads the
+registry revision and execution-ready scopes.
 
 #### End-of-session report
 

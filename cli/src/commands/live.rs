@@ -135,7 +135,12 @@ pub async fn cmd_live(
         })?;
     }
 
-    bootstrap(config, progress).await;
+    let in_process_discovery = config.live.in_process_discovery && !args.read_only_inventory;
+    if in_process_discovery {
+        bootstrap(config, progress).await;
+    } else {
+        progress.log("Bootstrap: read-only inventory mode; skipping discovery writes");
+    }
 
     // Ledger flags are validated in `resolve_ledger_policy` /
     // `resolve_native_price` so the rules live in one place and apply to any
@@ -158,6 +163,7 @@ pub async fn cmd_live(
         max_quote_age_ms: args.max_quote_age_ms,
         require_risk_clear: args.require_risk_clear,
         pending_backrun: args.pending_backrun,
+        in_process_discovery: Some(in_process_discovery),
         optimizer_sweep: args.optimizer_sweep,
         ..Default::default()
     };

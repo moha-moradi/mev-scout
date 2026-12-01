@@ -5,7 +5,7 @@ pub(crate) mod pool_types;
 pub(crate) mod quoting;
 pub(crate) mod sim;
 pub use factory::PoolInitResult;
-pub use manager::{check_dedup_key, PoolManager, ScanScope};
+pub use manager::{check_dedup_key, PairTruncation, PoolManager, ScanScope};
 pub use pool_types::{
     calldata_gas_estimate, is_fee_on_transfer_token, is_rebase_token, BalancerPoolState,
     BalancerPoolVariant, CurvePoolState, CurvePoolVariant, FluidPoolState, MetricPoolState,

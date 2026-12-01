@@ -26,7 +26,7 @@ const MAX_INVERTED_BREAKPOINTS: usize = 12;
 #[derive(Debug)]
 pub struct TwoHopArbDetector {
     block_number: u64,
-    seen: std::collections::HashMap<(Address, Address, Address, Address), (u128, u128)>,
+    seen: std::collections::HashMap<String, (u128, u128)>,
 }
 
 impl TwoHopArbDetector {

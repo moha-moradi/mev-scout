@@ -749,7 +749,9 @@ impl super::SqliteStore {
                          VALUES (?1, 'not_selected_by_policy', ?2, ?3)",
                         params![
                             id,
-                            format!("scope no longer selected by policy=live-v1 at revision {revision}"),
+                            format!(
+                                "scope no longer selected by policy=live-v1 at revision {revision}"
+                            ),
                             now,
                         ],
                     )?;

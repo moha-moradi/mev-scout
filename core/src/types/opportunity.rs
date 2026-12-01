@@ -266,6 +266,10 @@ pub struct CanonicalIdParts {
     pub pool_b: Address,
     pub token_in: Address,
     pub token_out: Address,
+    /// Canonical pool identities for the route, in execution order. When a
+    /// singleton leg is present the full `PoolKey`s replace the synthetic
+    /// addresses; ordinary address pools keep the legacy address form.
+    pub pool_keys: Option<Vec<String>>,
     /// Underlying pool set behind an aggregator wrapper (M-06).
     pub underlying_pools_hash: Option<B256>,
     /// Router/executor version that produced the quote.
@@ -315,11 +319,29 @@ pub fn canonical_route_suffix(
     suffix
 }
 
+/// Pool identity component of a canonical ID.
+///
+/// A singleton `PoolKey` is authoritative because its synthetic EVM address is
+/// only the trailing 20 bytes of the bytes32 PoolId. Ordinary address pools
+/// keep the legacy two-address component so historical IDs stay stable.
+fn canonical_pool_component(parts: &CanonicalIdParts) -> String {
+    if let Some(keys) = parts.pool_keys.as_deref() {
+        let singleton = keys.iter().any(|key| key.contains(":evm_singleton"));
+        if singleton && !keys.is_empty() {
+            return keys.join("|");
+        }
+    }
+    format!("{:#x}|{:#x}", parts.pool_a, parts.pool_b)
+}
+
 /// Build a canonical dedup string from the opportunity's key fields.
 pub fn compute_canonical_id(parts: CanonicalIdParts) -> String {
     let mut id = format!(
-        "{:?}|{:#x}|{:#x}|{:#x}|{:#x}",
-        parts.strategy, parts.pool_a, parts.pool_b, parts.token_in, parts.token_out,
+        "{:?}|{}|{:#x}|{:#x}",
+        parts.strategy,
+        canonical_pool_component(&parts),
+        parts.token_in,
+        parts.token_out,
     );
     id.push_str(&canonical_route_suffix(
         parts.underlying_pools_hash,
@@ -535,6 +557,7 @@ mod tests {
             pool_b: Address::ZERO,
             token_in: Address::ZERO,
             token_out: Address::ZERO,
+            pool_keys: None,
             underlying_pools_hash: None,
             router_version: None,
             funding_source: None,
@@ -576,6 +599,69 @@ mod tests {
         all.router_version = Some("v1".into());
         all.funding_source = Some("aave_v3".into());
         assert!(compute_canonical_id(all).ends_with(&format!("|h:{h1:#x}|r:v1|f:aave_v3")));
+    }
+
+    /// Singleton PoolKeys carry the full bytes32 PoolId; the synthetic address
+    /// is only its trailing 20 bytes, so the canonical ID must use the keys.
+    #[test]
+    fn canonical_id_uses_full_singleton_pool_keys() {
+        let singleton = "0x1111111111111111111111111111111111111111";
+        let pool_tail = "2".repeat(40);
+        let singleton_a = format!(
+            "43114:evm_singleton_pool:{singleton}:0x{}{pool_tail}",
+            "0".repeat(24)
+        );
+        // Same synthetic address (same trailing 20 bytes), different PoolId.
+        let singleton_b = format!(
+            "43114:evm_singleton_pool:{singleton}:0x{}{pool_tail}",
+            "1".repeat(24)
+        );
+        let plain = "43114:evm_pool_address:0x3333333333333333333333333333333333333333";
+        let parts = |keys: [&str; 2]| CanonicalIdParts {
+            strategy: Strategy::MultiHopArb,
+            pool_a: Address::repeat_byte(0x11),
+            pool_b: Address::repeat_byte(0x22),
+            token_in: Address::repeat_byte(0x33),
+            token_out: Address::repeat_byte(0x44),
+            pool_keys: Some(keys.into_iter().map(str::to_string).collect()),
+            underlying_pools_hash: None,
+            router_version: None,
+            funding_source: None,
+        };
+        let id = compute_canonical_id(parts([&singleton_a, plain]));
+        assert!(
+            id.contains(&singleton_a),
+            "full singleton PoolId is the identity"
+        );
+        assert!(id.contains(plain));
+        let other_id = compute_canonical_id(parts([&singleton_b, plain]));
+        assert_ne!(id, other_id);
+
+        // Ordinary address-only routes keep the legacy two-address component.
+        let legacy = compute_canonical_id(CanonicalIdParts {
+            strategy: Strategy::TwoHopArb,
+            pool_a: Address::repeat_byte(0x55),
+            pool_b: Address::repeat_byte(0x66),
+            token_in: Address::repeat_byte(0x77),
+            token_out: Address::repeat_byte(0x88),
+            pool_keys: Some(vec![
+                "43114:evm_pool_address:0x5555555555555555555555555555555555555555".into(),
+                "43114:evm_pool_address:0x6666666666666666666666666666666666666666".into(),
+            ]),
+            underlying_pools_hash: None,
+            router_version: None,
+            funding_source: None,
+        });
+        assert_eq!(
+            legacy,
+            format!(
+                "TwoHopArb|{:#x}|{:#x}|{:#x}|{:#x}",
+                Address::repeat_byte(0x55),
+                Address::repeat_byte(0x66),
+                Address::repeat_byte(0x77),
+                Address::repeat_byte(0x88)
+            )
+        );
     }
 
     #[test]

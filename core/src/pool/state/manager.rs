@@ -75,6 +75,16 @@ pub struct ArbPair {
     pub pool_b_key: Option<PoolKey>,
     pub shared_token: Address,
 }
+
+/// Explicit record of one graph prune. `token` is `None` for the global edge
+/// budget and `Some(token)` for a per-token pool cap.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairTruncation {
+    pub token: Option<Address>,
+    pub kept: usize,
+    pub total: usize,
+    pub dropped_pairs: usize,
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 /// Measured transfer tax for a token, learned from replayed swaps.
 pub struct TaxEstimate {
@@ -92,6 +102,9 @@ pub struct PoolManager {
     /// Cached arbitrage pairs (invalidated on add_pool). Shared via `Arc` so
     /// per-block detection can clone the handle instead of the whole Vec.
     pub(crate) pairs_cache: Mutex<Option<Arc<Vec<ArbPair>>>>,
+    /// Explicit graph-prune records produced by the last `arbitrage_pairs`
+    /// computation. Read via [`PoolManager::pair_truncations`].
+    pub(crate) pair_truncations: Mutex<Vec<PairTruncation>>,
     /// Pools whose state changed since the last `take_dirty_pools` call.
     /// Used to restrict per-transaction detection to affected pairs only.
     pub(crate) dirty_pools: HashSet<Address>,
@@ -166,6 +179,7 @@ impl PoolManager {
             chain_id: 0,
             token_index: HashMap::new(),
             pairs_cache: Mutex::new(None),
+            pair_truncations: Mutex::new(Vec::new()),
             dirty_pools: HashSet::new(),
             dynamic_fot: HashMap::new(),
             tax_quoting: true,
@@ -517,6 +531,7 @@ impl PoolManager {
             return Arc::clone(cached);
         }
         let mut pairs = Vec::new();
+        let mut truncations = Vec::new();
         let mut seen = std::collections::HashSet::new();
 
         // Deterministic bucket order (ascending address): a pair that shares
@@ -542,6 +557,24 @@ impl PoolManager {
             } else {
                 token_limit.min(sorted.len())
             };
+            if limit < sorted.len() {
+                let total = sorted.len();
+                let dropped_pairs = total.saturating_mul(total.saturating_sub(1)) / 2
+                    - limit.saturating_mul(limit.saturating_sub(1)) / 2;
+                truncations.push(PairTruncation {
+                    token: Some(*token),
+                    kept: limit,
+                    total,
+                    dropped_pairs,
+                });
+                tracing::warn!(
+                    token = ?token,
+                    kept = limit,
+                    total,
+                    dropped_pairs,
+                    "per-token pair graph budget pruned pools"
+                );
+            }
             for i in 0..limit {
                 for j in (i + 1)..limit {
                     let a = sorted[i];
@@ -563,12 +596,33 @@ impl PoolManager {
         let mut pairs = pairs;
         if self.max_graph_edges > 0 && pairs.len() > self.max_graph_edges {
             let dropped = pairs.len() - self.max_graph_edges;
+            truncations.push(PairTruncation {
+                token: None,
+                kept: self.max_graph_edges,
+                total: pairs.len(),
+                dropped_pairs: dropped,
+            });
             pairs.truncate(self.max_graph_edges);
             tracing::info!("graph edge budget dropped {dropped} pair(s)");
         }
+        *self
+            .pair_truncations
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = truncations;
         let cached = Arc::new(pairs);
         *self.pairs_cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&cached));
         cached
+    }
+
+    /// Explicit per-token and global graph prunes from the current pair cache.
+    /// Callers must not treat a non-empty list as an error: the graph is still
+    /// valid, but the dropped pairs are visible instead of silent.
+    pub fn pair_truncations(&self) -> Vec<PairTruncation> {
+        let _ = self.arbitrage_pairs();
+        self.pair_truncations
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Keep only pools matching `keep`, rebuilding the token index and pair
@@ -1041,6 +1095,12 @@ impl Clone for PoolManager {
             chain_id: self.chain_id,
             token_index: self.token_index.clone(),
             pairs_cache: Mutex::new(cache),
+            pair_truncations: Mutex::new(
+                self.pair_truncations
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone(),
+            ),
             dirty_pools: self.dirty_pools.clone(),
             dynamic_fot: self.dynamic_fot.clone(),
             tax_quoting: self.tax_quoting,
@@ -1090,9 +1150,14 @@ fn state_estimated_heap_bytes(state: &PoolState) -> usize {
 
 /// Check whether a dedup entry has changed sufficiently to re-emit an opportunity.
 /// Returns true if the entry is new or pool reserves changed by >0.1%.
+///
+/// The key is a caller-built canonical string (see
+/// `mev::detectors::arb_common::canonical_dedup_key`), so singleton routes can
+/// be distinguished by their full `PoolKey` while the liquidity snapshot stays
+/// address-based for the two executable pools.
 pub fn check_dedup_key(
-    seen: &mut HashMap<(Address, Address, Address, Address), (u128, u128)>,
-    key: &(Address, Address, Address, Address),
+    seen: &mut HashMap<String, (u128, u128)>,
+    key: &str,
     pm: &PoolManager,
     pool_a: Address,
     pool_b: Address,
@@ -1109,7 +1174,7 @@ pub fn check_dedup_key(
         }
     }
 
-    seen.insert(*key, new_snapshot);
+    seen.insert(key.to_string(), new_snapshot);
     true
 }
 
@@ -1608,6 +1673,14 @@ mod manager_tests {
             pairs.len()
         );
         let first = Arc::clone(&pairs);
+        // Per-token pruning is reported, not silent.
+        let truncations = pm.pair_truncations();
+        assert_eq!(truncations.len(), 2, "both shared tokens are pruned");
+        for truncation in &truncations {
+            assert_eq!(truncation.kept, 25);
+            assert_eq!(truncation.total, 300);
+            assert!(truncation.dropped_pairs > 0);
+        }
         // A new generation invalidates the cached graph and recomputes it.
         pm.set_generation(1);
         assert!(pm.pairs_cache.lock().unwrap().is_none());

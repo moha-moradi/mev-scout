@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use alloy::primitives::{Address, Bytes, U256};
+use alloy::primitives::{Address, Bytes, B256, U256};
 use anyhow::Context;
 
 use crate::cache::{LiveDeferral, ReadinessScope, RunManifest, SqliteStore};
@@ -67,6 +67,9 @@ pub struct LiveOpts {
     pub require_risk_clear: bool,
     /// Override `[live].pending_backrun`.
     pub pending_backrun: bool,
+    /// Override `[live].in_process_discovery`. `Some(false)` makes Live a strict
+    /// read-only inventory consumer: no discovery job is run in this process.
+    pub in_process_discovery: Option<bool>,
     /// A-04: enable the candidate-L amount sweep (paper.sim must be `state`).
     pub optimizer_sweep: bool,
 }
@@ -112,6 +115,85 @@ fn record_deferrals(cache: &SqliteStore, deferrals: &[LiveDeferral<'_>]) {
     }
 }
 
+/// One canonical head as observed by the Live loop: the tip's number and hash
+/// plus its parent hash, all taken from a single header request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct HeadObservation {
+    number: u64,
+    hash: B256,
+    parent_hash: B256,
+}
+
+/// Canonical-head transition observed by the Live loop.
+///
+/// The loop does not force a registry refresh on every new height: inventory
+/// changes already arrive through `registry_revision`. Only a reorg bypasses
+/// polling and invalidates what was applied. `rewind_to` is the highest block
+/// the loop may still trust, so replay must restart at `rewind_to + 1`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HeadTransition {
+    First,
+    Advanced,
+    Unchanged,
+    Reorg { rewind_to: u64 },
+    Unknown,
+}
+
+/// Classify the new head against the last one the loop processed.
+///
+/// `ancestor_hash` is the canonical hash at the previous head's height, fetched
+/// only when polling skipped blocks (`gap > 1`). Without it a gap stays
+/// `Advanced`; the discovery-side durable-hash check owns that decision then.
+fn canonical_head_transition(
+    previous: Option<HeadObservation>,
+    current: HeadObservation,
+    ancestor_hash: Option<B256>,
+) -> HeadTransition {
+    let Some(previous) = previous else {
+        return HeadTransition::First;
+    };
+    if current.number < previous.number {
+        return HeadTransition::Reorg {
+            rewind_to: current.number.saturating_sub(1),
+        };
+    }
+    if current.number == previous.number {
+        return if current.hash == previous.hash {
+            HeadTransition::Unchanged
+        } else {
+            HeadTransition::Reorg {
+                rewind_to: current.number.saturating_sub(1),
+            }
+        };
+    }
+    if current.number == previous.number + 1 {
+        // A one-block advance must extend the block we already processed.
+        return if current.parent_hash == previous.hash {
+            HeadTransition::Advanced
+        } else {
+            HeadTransition::Reorg {
+                rewind_to: previous.number.saturating_sub(1),
+            }
+        };
+    }
+    // Polling skipped heights: the previous tip's block itself must still be
+    // canonical before the gap can be treated as ordinary progress.
+    match ancestor_hash {
+        Some(hash) if hash != previous.hash => HeadTransition::Reorg {
+            rewind_to: previous.number.saturating_sub(1),
+        },
+        _ => HeadTransition::Advanced,
+    }
+}
+
+/// One scope deferred before its state initialization makes any RPC call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BudgetDeferral {
+    pub pool_key: String,
+    pub scope: String,
+    pub code: &'static str,
+}
+
 /// Result of staging one incremental registry refresh (before budgets and
 /// the atomic generation apply).
 pub(crate) struct StagedRefresh {
@@ -119,6 +201,7 @@ pub(crate) struct StagedRefresh {
     pub applied: HashMap<PoolKey, (u64, i64)>,
     pub carried: usize,
     pub reinitialized: usize,
+    pub deferred: Vec<BudgetDeferral>,
 }
 
 /// Revision-aware refresh staging: a pool whose `(status_revision, probe_id)`
@@ -126,6 +209,7 @@ pub(crate) struct StagedRefresh {
 /// changed pools are initialized from chain in a scratch manager and merged.
 /// Pools absent from `selected` are dropped. An empty `applied` map (restart
 /// or cursor gap) conservatively reinitializes every selected scope.
+#[allow(dead_code)] // retained for unlimited-cap tests and callers
 pub(crate) async fn stage_incremental_refresh(
     current: &PoolManager,
     applied: &HashMap<PoolKey, (u64, i64)>,
@@ -134,22 +218,77 @@ pub(crate) async fn stage_incremental_refresh(
     block: u64,
     inventory: &SqliteStore,
 ) -> StagedRefresh {
-    let mut carry: Vec<Address> = Vec::new();
+    stage_incremental_refresh_with_budgets(current, applied, selected, rpc, block, inventory, 0, 0)
+        .await
+}
+
+/// Budgeted variant of [`stage_incremental_refresh`]. Both caps are enforced
+/// before `init_pools_from_scopes` issues RPC calls; deferred scopes keep their
+/// old fingerprint out of `applied` so a later refresh retries them.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn stage_incremental_refresh_with_budgets(
+    current: &PoolManager,
+    applied: &HashMap<PoolKey, (u64, i64)>,
+    selected: &[ReadinessScope],
+    rpc: &RpcClient,
+    block: u64,
+    inventory: &SqliteStore,
+    max_pending_inits: usize,
+    max_rpc_calls: usize,
+) -> StagedRefresh {
+    let mut carry: Vec<(Address, PoolKey, (u64, i64))> = Vec::new();
     let mut reinit: Vec<ReadinessScope> = Vec::new();
-    let mut next_applied: HashMap<PoolKey, (u64, i64)> = HashMap::new();
     for scope in selected {
         let fingerprint = (scope.status_revision, scope.probe_id);
-        next_applied.insert(scope.pool_key.clone(), fingerprint);
         let unchanged = applied.get(&scope.pool_key) == Some(&fingerprint);
         match (unchanged, current.pool_address(&scope.pool_key)) {
-            (true, Some(addr)) if current.get(&addr).is_some() => carry.push(addr),
+            (true, Some(addr)) if current.get(&addr).is_some() => {
+                carry.push((addr, scope.pool_key.clone(), fingerprint))
+            }
             _ => reinit.push(scope.clone()),
         }
     }
 
+    // Enforce both pre-RPC caps by treating every pending scope as at least
+    // one RPC attempt. The exact post-refresh attempt count is still checked;
+    // this bound prevents an oversized batch from starting at all.
+    let mut allowed = reinit.len();
+    let mut cap_code = "max_pending_inits";
+    if max_pending_inits > 0 && allowed > max_pending_inits {
+        allowed = max_pending_inits;
+    }
+    if max_rpc_calls > 0 && allowed > max_rpc_calls {
+        allowed = max_rpc_calls;
+        cap_code = "max_rpc_calls_per_refresh";
+    }
+    let deferred_scopes = if allowed < reinit.len() {
+        reinit.split_off(allowed)
+    } else {
+        Vec::new()
+    };
+    let deferred: Vec<BudgetDeferral> = deferred_scopes
+        .iter()
+        .map(|scope| BudgetDeferral {
+            pool_key: scope.pool_key.to_string(),
+            scope: scope.scope.clone(),
+            code: cap_code,
+        })
+        .collect();
+
+    let mut next_applied: HashMap<PoolKey, (u64, i64)> = HashMap::new();
+    for (_, key, fingerprint) in &carry {
+        next_applied.insert(key.clone(), *fingerprint);
+    }
+    for scope in &reinit {
+        next_applied.insert(
+            scope.pool_key.clone(),
+            (scope.status_revision, scope.probe_id),
+        );
+    }
+
     let mut staged = current.clone();
     staged.retain_pools(|_| false);
-    for addr in &carry {
+    for (addr, _, _) in &carry {
         if let Some(state) = current.get(addr) {
             staged.add_pool(state.clone());
         }
@@ -160,14 +299,7 @@ pub(crate) async fn stage_incremental_refresh(
     if !reinit.is_empty() {
         let mut scratch = current.clone();
         scratch.retain_pools(|_| false);
-        BacktestRunner::init_pools_from_scopes(
-            &mut scratch,
-            rpc,
-            block,
-            inventory,
-            &reinit,
-        )
-        .await;
+        BacktestRunner::init_pools_from_scopes(&mut scratch, rpc, block, inventory, &reinit).await;
         for addr in scratch.pool_addresses() {
             if let Some(state) = scratch.get(&addr) {
                 staged.add_pool(state.clone());
@@ -179,6 +311,7 @@ pub(crate) async fn stage_incremental_refresh(
         applied: next_applied,
         carried,
         reinitialized,
+        deferred,
     }
 }
 
@@ -528,6 +661,8 @@ struct LiveContext<'a> {
     cache: SqliteStore,
     inventory_cache: SqliteStore,
     registry_revision: u64,
+    /// Whether this process may run the inventory-writing discovery job.
+    in_process_discovery: bool,
     /// Per-pool (status_revision, probe_id) applied by the current manager
     /// generation. Unchanged entries are carried over without RPC on refresh.
     applied_scopes: HashMap<PoolKey, (u64, i64)>,
@@ -597,6 +732,7 @@ impl<'a> LiveContext<'a> {
         ledger: ResolvedLedger,
         exec: ExecContext,
         gate: LiveGateConfig,
+        in_process_discovery: bool,
     ) -> anyhow::Result<LiveContext<'a>> {
         let chain_name = validation.chain_name;
         let cache = SqliteStore::open_with_chain_id(
@@ -764,6 +900,41 @@ impl<'a> LiveContext<'a> {
                     deferred_scopes.len()
                 ));
             }
+            let (pending_cap, pending_code) = [
+                (config.live.max_pending_inits, "max_pending_inits"),
+                (
+                    config.live.max_rpc_calls_per_refresh,
+                    "max_rpc_calls_per_refresh",
+                ),
+            ]
+            .into_iter()
+            .filter(|(cap, _)| *cap > 0)
+            .min_by_key(|(cap, _)| *cap)
+            .unwrap_or((0, "max_pending_inits"));
+            if pending_cap > 0 && execution_scopes.len() > pending_cap {
+                let deferred_scopes = execution_scopes.split_off(pending_cap);
+                let keys: Vec<String> = deferred_scopes
+                    .iter()
+                    .map(|scope| scope.pool_key.to_string())
+                    .collect();
+                let deferrals: Vec<LiveDeferral> = deferred_scopes
+                    .iter()
+                    .zip(&keys)
+                    .map(|(scope, key)| LiveDeferral {
+                        session_run_id: &session_run_id,
+                        pool_key: key,
+                        scope: &scope.scope,
+                        code: pending_code,
+                        detail: Some("startup pending-init budget"),
+                        registry_revision: inventory_cache.registry_revision(),
+                    })
+                    .collect();
+                record_deferrals(&cache, &deferrals);
+                progress.log(&format!(
+                    "Startup pending-init budget deferred {} scope(s) before RPC",
+                    deferred_scopes.len()
+                ));
+            }
             progress.emit(ProgressEvent::stage("pool_init"));
             BacktestRunner::init_pools_from_scopes(
                 &mut pool_manager,
@@ -864,6 +1035,7 @@ impl<'a> LiveContext<'a> {
             cache,
             inventory_cache,
             registry_revision,
+            in_process_discovery,
             applied_scopes,
             pool_addresses,
             progress,
@@ -896,7 +1068,21 @@ impl<'a> LiveContext<'a> {
         })
     }
 
+    /// Reorg response: force the next discovery tick to rescan from `rewind_to`
+    /// even if the normal cadence has not elapsed. The discovery job performs
+    /// the ancestor/cursor invalidation using the durable block hashes.
+    fn note_reorg(&mut self, rewind_to: u64) {
+        self.last_discovery_block = self.last_discovery_block.min(rewind_to);
+        let cadence = self.config.live.discovery_cadence_ms.saturating_add(1);
+        self.last_discovery_at = Instant::now()
+            .checked_sub(Duration::from_millis(cadence))
+            .unwrap_or_else(Instant::now);
+    }
+
     async fn refresh_discovery(&mut self, head: u64) -> anyhow::Result<()> {
+        if !self.in_process_discovery {
+            return Ok(());
+        }
         if head <= self.last_discovery_block
             || self.last_discovery_at.elapsed()
                 < Duration::from_millis(self.config.live.discovery_cadence_ms)
@@ -931,9 +1117,14 @@ impl<'a> LiveContext<'a> {
         Ok(())
     }
 
-    async fn refresh_registry(&mut self, block: u64) -> anyhow::Result<()> {
+    /// Apply the inventory's execution-ready scopes as a new manager generation.
+    ///
+    /// `after_reorg` bypasses the revision check and drops every applied
+    /// fingerprint: after a reorg the scopes must be re-read from the
+    /// replacement chain even when discovery wrote nothing new.
+    async fn refresh_registry(&mut self, block: u64, after_reorg: bool) -> anyhow::Result<()> {
         let revision = self.inventory_cache.registry_revision();
-        if revision == self.registry_revision {
+        if !after_reorg && revision == self.registry_revision {
             return Ok(());
         }
         let mut scopes = self.inventory_cache.execution_ready_scopes()?;
@@ -973,25 +1164,55 @@ impl<'a> LiveContext<'a> {
         }
 
         let rpc_before = self.rpc.metrics_snapshot();
+        let applied = if after_reorg {
+            HashMap::new()
+        } else {
+            self.applied_scopes.clone()
+        };
         let staged = match tokio::time::timeout(
             Duration::from_millis(self.config.live.registry_refresh_timeout_ms),
-            stage_incremental_refresh(
+            stage_incremental_refresh_with_budgets(
                 self.runner.pool_manager(),
-                &self.applied_scopes,
+                &applied,
                 &selected,
                 &self.rpc,
                 block,
                 &self.inventory_cache,
+                self.config.live.max_pending_inits,
+                self.config.live.max_rpc_calls_per_refresh,
             ),
         )
         .await
         {
             Err(_) => {
-                self.record_refresh_deferral(revision, "refresh_timeout", "registry refresh timed out");
+                self.record_refresh_deferral(
+                    revision,
+                    "refresh_timeout",
+                    "registry refresh timed out",
+                );
                 anyhow::bail!("registry refresh timed out");
             }
             Ok(staged) => staged,
         };
+        for deferral in &staged.deferred {
+            let entry = LiveDeferral {
+                session_run_id: &self.session_run_id,
+                pool_key: &deferral.pool_key,
+                scope: &deferral.scope,
+                code: deferral.code,
+                detail: Some("pre-RPC pending-init budget"),
+                registry_revision: revision,
+            };
+            record_deferrals(&self.cache, std::slice::from_ref(&entry));
+        }
+        if !staged.deferred.is_empty() {
+            self.progress.log(&format!(
+                "Registry refresh deferred {} pending init(s) before RPC ({} / {})",
+                staged.deferred.len(),
+                self.config.live.max_pending_inits,
+                self.config.live.max_rpc_calls_per_refresh,
+            ));
+        }
         let rpc_after = self.rpc.metrics_snapshot();
         let rpc_calls = rpc_after.requests.saturating_sub(rpc_before.requests);
         if self.config.live.max_rpc_calls_per_refresh > 0
@@ -1015,6 +1236,7 @@ impl<'a> LiveContext<'a> {
             mut applied,
             carried,
             reinitialized,
+            deferred: _,
         } = staged;
         let keys_before: HashMap<Address, String> = manager
             .pool_addresses()
@@ -1065,6 +1287,25 @@ impl<'a> LiveContext<'a> {
             "Registry revision {revision} (generation {}): {initialized}/{total} execution-ready pool(s) initialized; {carried} carried over unchanged; {reinitialized} reinitialized; {memory_deferred} deferred by memory budget; {rpc_calls} RPC attempts",
             self.runner.pool_manager().generation(),
         ));
+        // Graph pruning used to be silent: report every per-token bucket and
+        // the global edge budget that dropped pairs for this generation.
+        let truncations = self.runner.pool_manager().pair_truncations();
+        if !truncations.is_empty() {
+            let buckets = truncations.iter().filter(|t| t.token.is_some()).count();
+            let token_dropped: usize = truncations
+                .iter()
+                .filter(|t| t.token.is_some())
+                .map(|t| t.dropped_pairs)
+                .sum();
+            let global_dropped: usize = truncations
+                .iter()
+                .filter(|t| t.token.is_none())
+                .map(|t| t.dropped_pairs)
+                .sum();
+            self.progress.log(&format!(
+                "Pair graph pruned: {buckets} per-token bucket(s) dropped {token_dropped} pair(s); global edge budget dropped {global_dropped} pair(s)"
+            ));
+        }
         Ok(())
     }
 
@@ -1902,6 +2143,9 @@ pub async fn job_live(
     if !exec.mode.is_off() {
         progress.log(&format!("exec: {}", exec.mode));
     }
+    let in_process_discovery = opts
+        .in_process_discovery
+        .unwrap_or(config.live.in_process_discovery);
 
     let mut ctx = LiveContext::new(
         config,
@@ -1913,6 +2157,7 @@ pub async fn job_live(
         ledger,
         exec,
         gate,
+        in_process_discovery,
     )
     .await?;
 
@@ -2258,6 +2503,7 @@ async fn run_loop(
     ));
 
     const MAX_CONSECUTIVE_FAILURES: u32 = 5;
+    let mut canonical_head: Option<HeadObservation> = None;
     let mut stats = LoopStats {
         blocks_processed: 0,
         total_txs_scanned: 0,
@@ -2285,12 +2531,64 @@ async fn run_loop(
             continue;
         };
 
+        // Link each new tip to the block it claims to extend: a same-height hash
+        // change, a parent that is not the head already processed, or a tip that
+        // moved backwards all mean the chain we followed was replaced.
+        let previous_head = canonical_head;
+        let mut ancestor_hash = None;
+        if let Some(previous) = previous_head {
+            if current_tip > previous.number.saturating_add(1) {
+                match ctx.rpc.get_block_hash(previous.number).await {
+                    Ok(hash) => ancestor_hash = Some(hash),
+                    Err(error) => tracing::warn!(
+                        block = previous.number,
+                        "previous head hash unavailable while checking a skipped-block reorg: {error:#}"
+                    ),
+                }
+            }
+        }
+        let head_transition = match ctx.rpc.get_block_hashes(current_tip).await {
+            Ok((hash, parent_hash)) => {
+                let current = HeadObservation {
+                    number: current_tip,
+                    hash,
+                    parent_hash,
+                };
+                let transition = canonical_head_transition(previous_head, current, ancestor_hash);
+                canonical_head = Some(current);
+                transition
+            }
+            Err(error) => {
+                tracing::warn!(
+                    head = current_tip,
+                    "canonical head hash unavailable; keeping previous head provenance: {error:#}"
+                );
+                HeadTransition::Unknown
+            }
+        };
+        let reorg_rewind = match head_transition {
+            HeadTransition::Reorg { rewind_to } => Some(rewind_to),
+            _ => None,
+        };
+        if let Some(rewind_to) = reorg_rewind {
+            ctx.note_reorg(rewind_to);
+            // Roll the replay cursor back so the replacement blocks are processed
+            // instead of being skipped because their heights were already seen.
+            last_block = last_block.min(rewind_to);
+            ctx.progress.log(&format!(
+                "Canonical reorg detected at block {current_tip}; rewinding replay to {rewind_to}, invalidating staged state and rediscovering the head"
+            ));
+        }
+
         if let Err(error) = ctx.refresh_discovery(current_tip).await {
             tracing::warn!("continuous discovery tick failed; cursor remains retryable: {error:#}");
             ctx.progress
                 .log(&format!("Continuous discovery deferred: {error:#}"));
         }
-        if let Err(error) = ctx.refresh_registry(current_tip.saturating_sub(1)).await {
+        if let Err(error) = ctx
+            .refresh_registry(current_tip.saturating_sub(1), reorg_rewind.is_some())
+            .await
+        {
             tracing::warn!(
                 "registry refresh failed; keeping last good manager generation: {error:#}"
             );
@@ -2378,6 +2676,58 @@ mod tests {
 
     fn opts() -> LiveOpts {
         LiveOpts::default()
+    }
+
+    #[test]
+    fn canonical_head_transition_detects_reorgs_and_rewinds_to_the_trusted_block() {
+        let hash = |byte| B256::repeat_byte(byte);
+        let obs = |number: u64, hash_byte: u8, parent_byte: u8| HeadObservation {
+            number,
+            hash: hash(hash_byte),
+            parent_hash: hash(parent_byte),
+        };
+        assert_eq!(
+            canonical_head_transition(None, obs(100, 1, 0), None),
+            HeadTransition::First
+        );
+        assert_eq!(
+            canonical_head_transition(Some(obs(100, 1, 0)), obs(100, 1, 0), None),
+            HeadTransition::Unchanged
+        );
+        // A one-block advance that extends the processed tip is ordinary progress.
+        assert_eq!(
+            canonical_head_transition(Some(obs(100, 1, 0)), obs(101, 2, 1), None),
+            HeadTransition::Advanced
+        );
+        // Same height, different hash: that block was replaced, so replay it.
+        assert_eq!(
+            canonical_head_transition(Some(obs(100, 1, 0)), obs(100, 2, 0), None),
+            HeadTransition::Reorg { rewind_to: 99 }
+        );
+        // A tip that moves backwards cannot be an ordinary new head.
+        assert_eq!(
+            canonical_head_transition(Some(obs(100, 1, 0)), obs(99, 3, 2), None),
+            HeadTransition::Reorg { rewind_to: 98 }
+        );
+        // A one-block advance whose parent is *not* the processed tip means the
+        // previous head was replaced while the height moved forward.
+        assert_eq!(
+            canonical_head_transition(Some(obs(100, 1, 0)), obs(101, 2, 9), None),
+            HeadTransition::Reorg { rewind_to: 99 }
+        );
+        // Skipped heights are only trusted when the previous tip is re-verified.
+        assert_eq!(
+            canonical_head_transition(Some(obs(100, 1, 0)), obs(103, 4, 3), Some(hash(1))),
+            HeadTransition::Advanced
+        );
+        assert_eq!(
+            canonical_head_transition(Some(obs(100, 1, 0)), obs(103, 4, 3), Some(hash(8))),
+            HeadTransition::Reorg { rewind_to: 99 }
+        );
+        assert_eq!(
+            canonical_head_transition(Some(obs(100, 1, 0)), obs(103, 4, 3), None),
+            HeadTransition::Advanced
+        );
     }
 
     #[test]
@@ -3047,18 +3397,19 @@ mod tests {
             .unwrap();
         let key = PoolKey::from_pool_info(store.chain_id(), &pool.clone().into());
         let obs = store.latest_observation_id(&key).unwrap().unwrap();
-        let caps: Vec<CapabilityEvidence> = ["state_init", "quote_math", "swap_replay", "execution"]
-            .into_iter()
-            .map(|capability| CapabilityEvidence {
-                pool_key: key.clone(),
-                capability,
-                scope: "amm_v2",
-                state: CapabilityState::Verified,
-                evidence_observation_id: Some(obs),
-                block_number: Some(500),
-                reason: None,
-            })
-            .collect();
+        let caps: Vec<CapabilityEvidence> =
+            ["state_init", "quote_math", "swap_replay", "execution"]
+                .into_iter()
+                .map(|capability| CapabilityEvidence {
+                    pool_key: key.clone(),
+                    capability,
+                    scope: "amm_v2",
+                    state: CapabilityState::Verified,
+                    evidence_observation_id: Some(obs),
+                    block_number: Some(500),
+                    reason: None,
+                })
+                .collect();
         store
             .record_validation_evidence(&ValidationEvidence {
                 pool_key: key.clone(),
@@ -3217,7 +3568,10 @@ mod tests {
         let keys: Vec<PoolKey> = scopes2.iter().map(|s| s.pool_key.clone()).collect();
         assert!(keys.contains(&key_a));
         assert!(keys.contains(&key_c));
-        assert!(!keys.contains(&key_b), "rejected pool leaves execution-ready");
+        assert!(
+            !keys.contains(&key_b),
+            "rejected pool leaves execution-ready"
+        );
 
         let staged =
             stage_incremental_refresh(&current, &applied, &scopes2, &rpc, 500, &store).await;
@@ -3239,10 +3593,7 @@ mod tests {
             &store,
         )
         .await;
-        assert_eq!(
-            rpc.metrics_snapshot().requests.saturating_sub(before),
-            0
-        );
+        assert_eq!(rpc.metrics_snapshot().requests.saturating_sub(before), 0);
         assert_eq!(again.carried, 2);
         assert_eq!(again.reinitialized, 0);
     }
@@ -3260,18 +3611,130 @@ mod tests {
 
         // Restart/cursor gap: no applied fingerprints survive, so every
         // selected scope is conservatively reinitialized from chain.
-        let staged = stage_incremental_refresh(
+        let staged =
+            stage_incremental_refresh(&current, &HashMap::new(), &scopes, &rpc, 500, &store).await;
+        assert_eq!(staged.carried, 0);
+        assert_eq!(staged.reinitialized, 2);
+        assert_eq!(staged.manager.pool_count(), 2);
+        assert_eq!(staged.applied, fingerprints(&scopes));
+    }
+
+    #[tokio::test]
+    async fn pending_init_budget_defers_before_rpc_and_retries_next_refresh() {
+        let path = temp_refresh_db("pending-budget");
+        let store = SqliteStore::open_with_chain_id(&path, 43114).unwrap();
+        let key_a = seed_ready_pool(&store, address!("1111111111111111111111111111111111111111"));
+        let key_b = seed_ready_pool(&store, address!("2222222222222222222222222222222222222222"));
+        let scopes = store.execution_ready_scopes().unwrap();
+        assert_eq!(scopes.len(), 2);
+
+        let (_server, rpc) = refresh_mock_rpc().await;
+        let empty = PoolManager::new().with_chain_id(43114);
+        let before = rpc.metrics_snapshot().requests;
+        let staged = stage_incremental_refresh_with_budgets(
+            &empty,
+            &HashMap::new(),
+            &scopes,
+            &rpc,
+            500,
+            &store,
+            1,
+            0,
+        )
+        .await;
+        let rpc_used = rpc.metrics_snapshot().requests.saturating_sub(before);
+
+        assert_eq!(staged.reinitialized, 1);
+        assert_eq!(staged.deferred.len(), 1);
+        assert_eq!(staged.deferred[0].code, "max_pending_inits");
+        assert!(rpc_used > 0, "the admitted scope still initializes");
+        assert_eq!(staged.manager.pool_count(), 1);
+        // The deferred scope must not be recorded as applied.
+        assert_eq!(staged.applied.len(), 1);
+        let deferred_key = &staged.deferred[0].pool_key;
+        assert!(deferred_key == &key_a.to_string() || deferred_key == &key_b.to_string());
+        assert!(
+            !staged
+                .applied
+                .keys()
+                .any(|key| key.to_string() == *deferred_key),
+            "deferred scope must not be marked applied"
+        );
+
+        // Next refresh retries the deferred scope while carrying the admitted
+        // pool without new RPC for that pool.
+        let before = rpc.metrics_snapshot().requests;
+        let retried = stage_incremental_refresh_with_budgets(
+            &staged.manager,
+            &staged.applied,
+            &scopes,
+            &rpc,
+            500,
+            &store,
+            1,
+            0,
+        )
+        .await;
+        assert_eq!(retried.carried, 1);
+        assert_eq!(retried.reinitialized, 1);
+        assert!(retried.deferred.is_empty());
+        assert_eq!(retried.manager.pool_count(), 2);
+        let rpc_used = rpc.metrics_snapshot().requests.saturating_sub(before);
+        assert!(rpc_used > 0, "the deferred scope is retried");
+    }
+
+    /// A changed scope that the pending-init budget defers leaves the current
+    /// generation instead of trading on its previous state, and the durable
+    /// deferral plus the missing fingerprint are what bring it back next time.
+    #[tokio::test]
+    async fn budgeted_refresh_drops_a_deferred_changed_scope_for_one_generation() {
+        let path = temp_refresh_db("budget-eviction");
+        let store = SqliteStore::open_with_chain_id(&path, 43114).unwrap();
+        seed_ready_pool(&store, address!("1111111111111111111111111111111111111111"));
+        seed_ready_pool(&store, address!("2222222222222222222222222222222222222222"));
+        let scopes = store.execution_ready_scopes().unwrap();
+        assert_eq!(scopes.len(), 2);
+
+        let (_server, rpc) = refresh_mock_rpc().await;
+        let current = initialized_manager(&store, &rpc, &scopes).await;
+        assert_eq!(current.pool_count(), 2);
+
+        // Both scopes changed; the budget admits one initialization.
+        let staged = stage_incremental_refresh_with_budgets(
             &current,
             &HashMap::new(),
             &scopes,
             &rpc,
             500,
             &store,
+            1,
+            0,
         )
         .await;
-        assert_eq!(staged.carried, 0);
-        assert_eq!(staged.reinitialized, 2);
-        assert_eq!(staged.manager.pool_count(), 2);
-        assert_eq!(staged.applied, fingerprints(&scopes));
+        assert_eq!(staged.reinitialized, 1);
+        assert_eq!(staged.deferred.len(), 1);
+        assert_eq!(
+            staged.manager.pool_count(),
+            1,
+            "the deferred changed scope must not stay initialized on its old state"
+        );
+        assert_eq!(staged.applied.len(), 1);
+
+        // The next refresh carries the admitted pool and retries the deferred one.
+        let retried = stage_incremental_refresh_with_budgets(
+            &staged.manager,
+            &staged.applied,
+            &scopes,
+            &rpc,
+            500,
+            &store,
+            1,
+            0,
+        )
+        .await;
+        assert_eq!(retried.carried, 1);
+        assert_eq!(retried.reinitialized, 1);
+        assert!(retried.deferred.is_empty());
+        assert_eq!(retried.manager.pool_count(), 2);
     }
 }

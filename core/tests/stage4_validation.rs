@@ -890,14 +890,8 @@ fn execution_ready_pool(store: &SqliteStore, address: Address) -> PoolKey {
 fn admission_budget_deferrals_and_suspensions_have_durable_reasons() {
     let path = temp_db("admission-reasons");
     let store = SqliteStore::open_with_chain_id(&path, 43114).unwrap();
-    let key_a = execution_ready_pool(
-        &store,
-        address!("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1"),
-    );
-    let key_b = execution_ready_pool(
-        &store,
-        address!("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa2"),
-    );
+    let key_a = execution_ready_pool(&store, address!("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1"));
+    let key_b = execution_ready_pool(&store, address!("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa2"));
 
     // Budget of one: the second eligible scope is deferred with a reason.
     assert_eq!(store.admit_execution_scopes(1).unwrap(), 1);
