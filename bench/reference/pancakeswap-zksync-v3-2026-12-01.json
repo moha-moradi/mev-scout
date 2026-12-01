@@ -1,0 +1,203 @@
+{
+  "tier": "B",
+  "completeness": "official_ranked_subset",
+  "observed_at": "2026-12-01T07:46:50Z",
+  "source": "https://explorer.pancakeswap.com/api/cached/pools/list?protocols=v3&chains=zksync&limit=100",
+  "identity_fields": [
+    "id"
+  ],
+  "pools": [
+    {
+      "chain_id": 324,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x291d9f9764c72c9ba6ff47b451a9f7885ebf9977",
+      "tvl_usd": 45951.39148722912,
+      "family": "pancakeswap",
+      "protocol": "v3",
+      "fee_tier": 500,
+      "hook_address": null,
+      "token0": "0x3355df6d4c9c3035724fd0e3914de96a5a83aaf4",
+      "token1": "0x5aea5775959fbc2557cc8789bc1bf90a239d9a91"
+    },
+    {
+      "chain_id": 324,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x3aef05a8e7d7a83f5527eded214e0b24a87d0991",
+      "tvl_usd": 33565.51425270962,
+      "family": "pancakeswap",
+      "protocol": "v3",
+      "fee_tier": 100,
+      "hook_address": null,
+      "token0": "0x1d17cbcf0d6d143135ae902365d2e5e2a16538d4",
+      "token1": "0x3355df6d4c9c3035724fd0e3914de96a5a83aaf4"
+    },
+    {
+      "chain_id": 324,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x3693ec2590e6bf8f221f61776dc9274aed7056d6",
+      "tvl_usd": 22277.688815826266,
+      "family": "pancakeswap",
+      "protocol": "v3",
+      "fee_tier": 500,
+      "hook_address": null,
+      "token0": "0x32fd44bb869620c0ef993754c8a00be67c464806",
+      "token1": "0x5aea5775959fbc2557cc8789bc1bf90a239d9a91"
+    },
+    {
+      "chain_id": 324,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x7c0e7d6066af191977a4483b445b5c06fc41ecd6",
+      "tvl_usd": 16600.75531656498,
+      "family": "pancakeswap",
+      "protocol": "v3",
+      "fee_tier": 100,
+      "hook_address": null,
+      "token0": "0x3355df6d4c9c3035724fd0e3914de96a5a83aaf4",
+      "token1": "0x5aea5775959fbc2557cc8789bc1bf90a239d9a91"
+    },
+    {
+      "chain_id": 324,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xfb467bedf483ef92d54b6615770ebedd9f639a50",
+      "tvl_usd": 16046.517673554035,
+      "family": "pancakeswap",
+      "protocol": "v3",
+      "fee_tier": 2500,
+      "hook_address": null,
+      "token0": "0x3355df6d4c9c3035724fd0e3914de96a5a83aaf4",
+      "token1": "0x5aea5775959fbc2557cc8789bc1bf90a239d9a91"
+    },
+    {
+      "chain_id": 324,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x3c11caacc9fc70d9130792c39702c5f96ce68a93",
+      "tvl_usd": 15997.675772540486,
+      "family": "pancakeswap",
+      "protocol": "v3",
+      "fee_tier": 2500,
+      "hook_address": null,
+      "token0": "0x3a287a06c66f9e95a56327185ca2bdf5f031cecd",
+      "token1": "0x5aea5775959fbc2557cc8789bc1bf90a239d9a91"
+    },
+    {
+      "chain_id": 324,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xec706fcdca09273945ae7c3c4d29e4a5f4482a23",
+      "tvl_usd": 13527.912999467771,
+      "family": "pancakeswap",
+      "protocol": "v3",
+      "fee_tier": 10000,
+      "hook_address": null,
+      "token0": "0x5aea5775959fbc2557cc8789bc1bf90a239d9a91",
+      "token1": "0x5d0d7bca050e2e98fd4a5e8d3ba823b49f39868d"
+    },
+    {
+      "chain_id": 324,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xc081eacc77c75ce1f39a43c04b53d90adad35ffd",
+      "tvl_usd": 9954.27569748711,
+      "family": "pancakeswap",
+      "protocol": "v3",
+      "fee_tier": 2500,
+      "hook_address": null,
+      "token0": "0x5a7d6b2f92c77fad6ccabd7ee0624e64907eaf3e",
+      "token1": "0x5aea5775959fbc2557cc8789bc1bf90a239d9a91"
+    },
+    {
+      "chain_id": 324,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x9cb8b12cb0223e105155318b72addda15d588fb9",
+      "tvl_usd": 5862.386506151865,
+      "family": "pancakeswap",
+      "protocol": "v3",
+      "fee_tier": 500,
+      "hook_address": null,
+      "token0": "0x5aea5775959fbc2557cc8789bc1bf90a239d9a91",
+      "token1": "0xbbeb516fb02a01611cbbe0453fe3c580d7281011"
+    },
+    {
+      "chain_id": 324,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xd05eef3792276e92bb051029dadfc2bf81121692",
+      "tvl_usd": 5792.2627686333335,
+      "family": "pancakeswap",
+      "protocol": "v3",
+      "fee_tier": 100,
+      "hook_address": null,
+      "token0": "0x1d17cbcf0d6d143135ae902365d2e5e2a16538d4",
+      "token1": "0x493257fd37edb34451f62edf8d2a0c418852ba4c"
+    },
+    {
+      "chain_id": 324,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x3832fb996c49792e71018f948f5bddd987778424",
+      "tvl_usd": 5086.198853158823,
+      "family": "pancakeswap",
+      "protocol": "v3",
+      "fee_tier": 100,
+      "hook_address": null,
+      "token0": "0x3355df6d4c9c3035724fd0e3914de96a5a83aaf4",
+      "token1": "0x493257fd37edb34451f62edf8d2a0c418852ba4c"
+    },
+    {
+      "chain_id": 324,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xee53b979d0c4b2a40279287965b918bd2a4b760d",
+      "tvl_usd": 3025.3174529639336,
+      "family": "pancakeswap",
+      "protocol": "v3",
+      "fee_tier": 500,
+      "hook_address": null,
+      "token0": "0x1d17cbcf0d6d143135ae902365d2e5e2a16538d4",
+      "token1": "0x5aea5775959fbc2557cc8789bc1bf90a239d9a91"
+    },
+    {
+      "chain_id": 324,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x6ff6b5c5957606220c6cd0422499c9c1224c399b",
+      "tvl_usd": 2257.0079084314234,
+      "family": "pancakeswap",
+      "protocol": "v3",
+      "fee_tier": 500,
+      "hook_address": null,
+      "token0": "0x493257fd37edb34451f62edf8d2a0c418852ba4c",
+      "token1": "0x5aea5775959fbc2557cc8789bc1bf90a239d9a91"
+    },
+    {
+      "chain_id": 324,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x662cd659f91528ff27d7cb6ac25e6eba11c4003c",
+      "tvl_usd": 2032.9599861261806,
+      "family": "pancakeswap",
+      "protocol": "v3",
+      "fee_tier": 100,
+      "hook_address": null,
+      "token0": "0x2039bb4116b4efc145ec4f0e2ea75012d6c0f181",
+      "token1": "0x3355df6d4c9c3035724fd0e3914de96a5a83aaf4"
+    },
+    {
+      "chain_id": 324,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x8126d76ce6d80c93e2e03c9e39a676aea542c01d",
+      "tvl_usd": 1488.0035004866436,
+      "family": "pancakeswap",
+      "protocol": "v3",
+      "fee_tier": 100,
+      "hook_address": null,
+      "token0": "0x493257fd37edb34451f62edf8d2a0c418852ba4c",
+      "token1": "0x5aea5775959fbc2557cc8789bc1bf90a239d9a91"
+    },
+    {
+      "chain_id": 324,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x4ee1ff78376a73a32f4d50c7e52e8dcacf59c57a",
+      "tvl_usd": 1034.1432835754204,
+      "family": "pancakeswap",
+      "protocol": "v3",
+      "fee_tier": 500,
+      "hook_address": null,
+      "token0": "0x5a7d6b2f92c77fad6ccabd7ee0624e64907eaf3e",
+      "token1": "0x5aea5775959fbc2557cc8789bc1bf90a239d9a91"
+    }
+  ]
+}

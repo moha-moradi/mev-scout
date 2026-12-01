@@ -1,0 +1,10 @@
+{
+  "tier": "B",
+  "completeness": "official_ranked_subset",
+  "observed_at": "2026-12-01T07:46:50Z",
+  "source": "https://explorer.pancakeswap.com/api/cached/pools/list?protocols=stable&chains=base&limit=100",
+  "identity_fields": [
+    "id"
+  ],
+  "pools": []
+}
