@@ -28,7 +28,7 @@ cargo run -j 2 -p mev-scout-core --example discovery_backend_bench -- \
   --out bench/acquisition/avalanche-w1.json
 ```
 
-The report records runtime capabilities, elapsed time, per-backend process CPU time, allocator-tracked peak heap delta, blocks/s, canonical pools/s, RPC attempts, response bytes, retries, failed windows, p50/p99 latency and a completeness caveat. Unsupported backends are reported as `unsupported`, never as zero-throughput successful runs.
+The report records runtime capabilities, elapsed time, per-backend process CPU time and allocator-tracked peak heap delta (native OS RSS/peak working-set fields are exposed by the shared process-metrics module but not emitted by this backend report), blocks/s, canonical pools/s, RPC attempts, response bytes, retries, failed windows, p50/p99 latency and a completeness caveat. Unsupported backends are reported as `unsupported`, never as zero-throughput successful runs.
 
 An optional independent reference can be supplied to compute reference-scoped missed events:
 

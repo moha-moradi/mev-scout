@@ -26,7 +26,7 @@ The guard removes pools in ascending liquidity order, rebuilds canonical/token i
 
 ## Caveats
 
-- The process counter is allocator-tracked heap, not OS RSS or peak working-set size.
+- The historical run recorded only allocator-tracked heap; OS RSS/peak working-set fields were added to the harness afterwards and have not been measured in this artifact.
 - The manager counter is the structural estimate used by `max_manager_memory_mb`.
 - The run used a debug build and a deterministic 50/50 V2/V3 synthetic universe with 17 ticks per V3 pool.
 - Production tuning should repeat the benchmark with release builds and the real chain/venue mix.

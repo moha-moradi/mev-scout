@@ -1,6 +1,7 @@
-use std::alloc::{GlobalAlloc, Layout, System};
+#[path = "common/bench_process_metrics.rs"]
+mod bench_process_metrics;
+
 use std::fs;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use alloy::primitives::{Address, U256};
@@ -11,28 +12,6 @@ use mev_scout_core::pool::state::{
 };
 use serde::Serialize;
 
-static HEAP_ALLOCATED: AtomicUsize = AtomicUsize::new(0);
-
-struct TrackingAllocator;
-
-unsafe impl GlobalAlloc for TrackingAllocator {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let pointer = System.alloc(layout);
-        if !pointer.is_null() {
-            HEAP_ALLOCATED.fetch_add(layout.size(), Ordering::Relaxed);
-        }
-        pointer
-    }
-
-    unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
-        System.dealloc(pointer, layout);
-        HEAP_ALLOCATED.fetch_sub(layout.size(), Ordering::Relaxed);
-    }
-}
-
-#[global_allocator]
-static ALLOCATOR: TrackingAllocator = TrackingAllocator;
-
 #[derive(Debug, Serialize)]
 struct Report {
     requested_pools: usize,
@@ -40,11 +19,15 @@ struct Report {
     build_ms: u128,
     manager_estimated_bytes: usize,
     process_heap_allocated_bytes: usize,
+    process_rss_bytes: Option<usize>,
+    process_peak_rss_bytes: Option<usize>,
     budget_mb: usize,
     deferred_pools: usize,
     remaining_pools: usize,
     remaining_manager_estimated_bytes: usize,
     remaining_process_heap_allocated_bytes: usize,
+    remaining_process_rss_bytes: Option<usize>,
+    remaining_process_peak_rss_bytes: Option<usize>,
     caveat: String,
 }
 
@@ -135,7 +118,9 @@ fn run(args: Args) -> Result<()> {
     let build_ms = start.elapsed().as_millis();
     let built_pools = manager.pool_count();
     let manager_estimated_bytes = manager.estimated_memory_bytes();
-    let process_heap_allocated_bytes = HEAP_ALLOCATED.load(Ordering::Relaxed);
+    let process_heap_allocated_bytes = bench_process_metrics::current_heap_bytes();
+    let process_rss_bytes = bench_process_metrics::rss_bytes();
+    let process_peak_rss_bytes = bench_process_metrics::peak_rss_bytes();
     let deferred_pools = if args.budget_mb > 0 {
         manager.enforce_memory_budget(args.budget_mb.saturating_mul(1024 * 1024))
     } else {
@@ -147,12 +132,16 @@ fn run(args: Args) -> Result<()> {
         build_ms,
         manager_estimated_bytes,
         process_heap_allocated_bytes,
+        process_rss_bytes,
+        process_peak_rss_bytes,
         budget_mb: args.budget_mb,
         deferred_pools,
         remaining_pools: manager.pool_count(),
         remaining_manager_estimated_bytes: manager.estimated_memory_bytes(),
-        remaining_process_heap_allocated_bytes: HEAP_ALLOCATED.load(Ordering::Relaxed),
-        caveat: "Process heap is allocator-tracked, not OS RSS. Manager bytes are a structural estimate used by the Live guard.".to_string(),
+        remaining_process_heap_allocated_bytes: bench_process_metrics::current_heap_bytes(),
+        remaining_process_rss_bytes: bench_process_metrics::rss_bytes(),
+        remaining_process_peak_rss_bytes: bench_process_metrics::peak_rss_bytes(),
+        caveat: "Process heap is allocator-tracked. RSS fields are native OS working-set/RSS counters where available. Manager bytes are a structural estimate used by the Live guard.".to_string(),
     };
     let json = serde_json::to_string_pretty(&report)?;
     if let Some(out) = args.out {
