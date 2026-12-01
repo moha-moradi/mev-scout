@@ -24,3 +24,4 @@ package-lock.json
 mev-scout.hunt-*.toml
 
 
+bench/cache/
