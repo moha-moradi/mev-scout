@@ -186,6 +186,12 @@ fn canonical_head_transition(
     }
 }
 
+/// A refresh may be skipped only when the inventory has not changed since the
+/// applied generation and no reorg response is still outstanding.
+fn registry_refresh_needed(revision: u64, applied_revision: u64, reorg_pending: bool) -> bool {
+    reorg_pending || revision != applied_revision
+}
+
 /// One scope deferred before its state initialization makes any RPC call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct BudgetDeferral {
@@ -661,6 +667,10 @@ struct LiveContext<'a> {
     cache: SqliteStore,
     inventory_cache: SqliteStore,
     registry_revision: u64,
+    /// A reorg response whose registry refresh has not been applied yet. Kept
+    /// across iterations so a timed-out/failed reorg refresh is retried instead
+    /// of leaving the manager on orphaned state.
+    reorg_pending: bool,
     /// Whether this process may run the inventory-writing discovery job.
     in_process_discovery: bool,
     /// Per-pool (status_revision, probe_id) applied by the current manager
@@ -1035,6 +1045,7 @@ impl<'a> LiveContext<'a> {
             cache,
             inventory_cache,
             registry_revision,
+            reorg_pending: false,
             in_process_discovery,
             applied_scopes,
             pool_addresses,
@@ -1121,10 +1132,15 @@ impl<'a> LiveContext<'a> {
     ///
     /// `after_reorg` bypasses the revision check and drops every applied
     /// fingerprint: after a reorg the scopes must be re-read from the
-    /// replacement chain even when discovery wrote nothing new.
+    /// replacement chain even when discovery wrote nothing new. The obligation
+    /// survives a failed/timed-out refresh, so the next iteration retries it
+    /// instead of keeping the orphaned generation.
     async fn refresh_registry(&mut self, block: u64, after_reorg: bool) -> anyhow::Result<()> {
+        if after_reorg {
+            self.reorg_pending = true;
+        }
         let revision = self.inventory_cache.registry_revision();
-        if !after_reorg && revision == self.registry_revision {
+        if !registry_refresh_needed(revision, self.registry_revision, self.reorg_pending) {
             return Ok(());
         }
         let mut scopes = self.inventory_cache.execution_ready_scopes()?;
@@ -1164,7 +1180,7 @@ impl<'a> LiveContext<'a> {
         }
 
         let rpc_before = self.rpc.metrics_snapshot();
-        let applied = if after_reorg {
+        let applied = if self.reorg_pending {
             HashMap::new()
         } else {
             self.applied_scopes.clone()
@@ -1283,6 +1299,7 @@ impl<'a> LiveContext<'a> {
         self.pool_addresses = self.runner.pool_manager().pool_addresses();
         self.applied_scopes = applied;
         self.registry_revision = self.inventory_cache.registry_revision();
+        self.reorg_pending = false;
         self.progress.log(&format!(
             "Registry revision {revision} (generation {}): {initialized}/{total} execution-ready pool(s) initialized; {carried} carried over unchanged; {reinitialized} reinitialized; {memory_deferred} deferred by memory budget; {rpc_calls} RPC attempts",
             self.runner.pool_manager().generation(),
@@ -2676,6 +2693,15 @@ mod tests {
 
     fn opts() -> LiveOpts {
         LiveOpts::default()
+    }
+
+    #[test]
+    fn registry_refresh_retries_an_outstanding_reorg() {
+        assert!(!registry_refresh_needed(7, 7, false));
+        assert!(registry_refresh_needed(8, 7, false));
+        // A reorg refresh that failed or timed out must run again even though
+        // discovery wrote nothing new.
+        assert!(registry_refresh_needed(7, 7, true));
     }
 
     #[test]
