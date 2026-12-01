@@ -33,11 +33,24 @@ pub(super) fn health_probe(
                 data: GET_RESERVES.clone(),
             })
         }
-        DexType::UniswapV3 | DexType::UniswapV4 => {
+        DexType::UniswapV3 => {
             // slot0 — check sqrtPriceX96 != 0
             Some(HealthProbe {
                 to: pool.address,
                 data: V3_SLOT0.clone(),
+            })
+        }
+        DexType::UniswapV4 => {
+            // V4 pool state lives on the singleton PoolManager; the synthetic
+            // pool address is not a contract. Probe getSlot0(poolId) on the
+            // manager, mirroring the canonical validation/state-init path.
+            let (manager, pool_id) = pool.factory.zip(pool.pool_id)?;
+            let mut calldata = Vec::with_capacity(36);
+            calldata.extend_from_slice(&INF_CL_SLOT0);
+            calldata.extend_from_slice(&pool_id);
+            Some(HealthProbe {
+                to: manager,
+                data: Bytes::from(calldata),
             })
         }
         DexType::PancakeInfinity => {
@@ -143,5 +156,43 @@ pub(super) fn probe_alive(dex_type: &DexType, bytes: &[u8]) -> bool {
             bytes.len() >= 64
                 && (!bytes[..32].iter().all(|b| *b == 0) || !bytes[32..64].iter().all(|b| *b == 0))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn singleton_pool(dex_type: DexType) -> DiscoveredPool {
+        DiscoveredPool::new(
+            Address::from([0x11u8; 20]),
+            Address::from([0x22u8; 20]),
+            Address::from([0x33u8; 20]),
+            3000,
+            dex_type,
+            100,
+        )
+        .with_factory(Some(Address::from([0x44u8; 20])))
+        .with_pool_id(Some([0x5cu8; 32]))
+    }
+
+    #[test]
+    fn v4_health_probe_targets_manager_with_full_pool_id() {
+        let probe = health_probe(&singleton_pool(DexType::UniswapV4), None)
+            .expect("v4 singleton pools have a manager probe");
+        assert_eq!(probe.to, Address::from([0x44u8; 20]));
+        assert_eq!(&probe.data[..4], &INF_CL_SLOT0[..]);
+        assert_eq!(&probe.data[4..], &[0x5cu8; 32]);
+    }
+
+    #[test]
+    fn v4_without_manager_or_pool_id_has_no_probe() {
+        let mut pool = singleton_pool(DexType::UniswapV4);
+        pool.pool_id = None;
+        assert!(health_probe(&pool, None).is_none());
+
+        let mut pool = singleton_pool(DexType::UniswapV4);
+        pool.factory = None;
+        assert!(health_probe(&pool, None).is_none());
     }
 }
