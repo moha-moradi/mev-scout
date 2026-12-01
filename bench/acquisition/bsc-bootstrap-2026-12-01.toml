@@ -1,0 +1,21 @@
+chain = "bsc"
+output = "table"
+db_path = "bench/acquisition/bsc-bootstrap-2026-12-01.sqlite"
+
+rps_limit = 0.5
+rpc_urls = ["https://bsc-rpc.publicnode.com"]
+rpc_rps = [0.5]
+
+[discover]
+source = "remote"
+health_check = false
+validate_onchain = false
+validate_only = false
+resolve_remote_metadata = false
+min_tvl = 0.0
+max_pools = 1000
+rpc_concurrency = 1
+receipt_batch_blocks = 2
+quote_probe_amount = 1000000
+quote_max_lag_blocks = 0
+onchain_tvl = false

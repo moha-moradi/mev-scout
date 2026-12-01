@@ -23,6 +23,8 @@ struct ReferencePool {
     tvl_usd: Option<f64>,
     #[serde(default)]
     family: Option<String>,
+    #[serde(default)]
+    protocol: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -104,16 +106,51 @@ fn parse_args() -> Result<Args> {
     })
 }
 
+fn indicates_pancake_infinity(pool: &ReferencePool) -> bool {
+    let family = pool
+        .family
+        .as_deref()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let protocol = pool
+        .protocol
+        .as_deref()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    family.contains("pancake") && (family.contains("infinity") || protocol.contains("infinity"))
+}
+
 fn canonical_key(pool: &ReferencePool) -> Result<String> {
-    let key = format!(
+    let raw = format!(
         "{}:{}:{}",
         pool.chain_id, pool.identity_namespace, pool.canonical_identifier
     );
-    let parsed = key.parse::<PoolKey>()?;
+    let parsed = raw.parse::<PoolKey>()?;
     if parsed.chain_id() != pool.chain_id {
-        anyhow::bail!("canonical key chain mismatch for {key}");
+        anyhow::bail!("canonical key chain mismatch for {raw}");
     }
-    Ok(key)
+    // The PancakeSwap fetch writes 32-byte Infinity PoolIds under the generic
+    // singleton namespace, while production emits a typed singleton key with
+    // `unknown` until on-chain verification resolves the pool type. Alias only
+    // that exact shape; ordinary singleton and address-keyed pools are untouched.
+    let parsed = match parsed {
+        PoolKey::EvmSingletonPool {
+            chain_id,
+            singleton,
+            pool_id,
+        } if pool.identity_namespace == "evm_singleton_pool"
+            && indicates_pancake_infinity(pool) =>
+        {
+            PoolKey::EvmSingletonTypedPool {
+                chain_id,
+                singleton,
+                pool_type: "unknown".to_string(),
+                pool_id,
+            }
+        }
+        other => other,
+    };
+    Ok(parsed.to_string())
 }
 
 fn coverage(
