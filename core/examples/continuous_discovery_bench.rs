@@ -1,3 +1,6 @@
+#[path = "common/bench_process_metrics.rs"]
+mod bench_process_metrics;
+
 use std::fs;
 use std::time::{Duration, Instant};
 
@@ -29,7 +32,19 @@ struct Tick {
     blocks: u64,
     pools: usize,
     elapsed_ms: u128,
+    cpu_time_ms: Option<u128>,
+    peak_heap_delta_bytes: usize,
     incomplete_windows: usize,
+}
+
+#[derive(Debug, Serialize)]
+struct HeadGap {
+    from_block: u64,
+    to_block: u64,
+    missed_blocks: u64,
+    detected_at_ms: u128,
+    recovering_tick: Option<usize>,
+    recovery_ms: Option<u128>,
 }
 
 #[derive(Debug, Serialize)]
@@ -38,11 +53,17 @@ struct Report {
     duration_ms: u128,
     poll_ms: u64,
     ticks: Vec<Tick>,
+    head_gaps: Vec<HeadGap>,
     blocks: u64,
     pools: usize,
     p50_latency_ms: u128,
     p99_latency_ms: u128,
     incomplete_windows: usize,
+    total_cpu_time_ms: Option<u128>,
+    peak_heap_delta_bytes: usize,
+    observed_gap_blocks: u64,
+    recovered_gap_blocks: u64,
+    unrecovered_gap_rate_observed: Option<f64>,
     caveat: String,
 }
 
@@ -127,6 +148,7 @@ async fn run(args: Args) -> Result<()> {
     let start = Instant::now();
     let mut last_block = rpc.get_block_number().await?;
     let mut ticks = Vec::new();
+    let mut head_gaps = Vec::new();
     while start.elapsed() < Duration::from_secs(args.seconds) {
         tokio::time::sleep(Duration::from_millis(args.poll_ms)).await;
         let head = rpc.get_block_number().await?;
@@ -134,6 +156,16 @@ async fn run(args: Args) -> Result<()> {
             continue;
         }
         let from = last_block + 1;
+        if from < head {
+            head_gaps.push(HeadGap {
+                from_block: from,
+                to_block: head - 1,
+                missed_blocks: head - from,
+                detected_at_ms: start.elapsed().as_millis(),
+                recovering_tick: None,
+                recovery_ms: None,
+            });
+        }
         let mut tick_config = config.clone();
         tick_config.from_block = Some(from);
         tick_config.to_block = Some(head);
@@ -141,8 +173,14 @@ async fn run(args: Args) -> Result<()> {
         opts.incremental = true;
         opts.continuous = false;
         let tick_start = Instant::now();
+        bench_process_metrics::begin_window();
+        let cpu_before = bench_process_metrics::cpu_time_ms();
         let outcome = job_discover(&tick_config, &opts, &Noop).await?;
         let elapsed_ms = tick_start.elapsed().as_millis();
+        let cpu_time_ms = cpu_before
+            .zip(bench_process_metrics::cpu_time_ms())
+            .map(|(before, after)| after.saturating_sub(before));
+        let peak_heap_delta_bytes = bench_process_metrics::peak_delta_bytes();
         let store = SqliteStore::open_read_only_with_chain_id(&db, args.chain.chain_id())?;
         let incomplete_windows = {
             let conn = store.raw_connection_for_test();
@@ -150,28 +188,62 @@ async fn run(args: Args) -> Result<()> {
                 conn.prepare("SELECT COUNT(*) FROM scan_window WHERE state <> 'complete'")?;
             stmt.query_row([], |row| row.get::<_, i64>(0))? as usize
         };
+        let tick_index = ticks.len();
         ticks.push(Tick {
             from_block: from,
             to_block: head,
             blocks: head - from + 1,
             pools: outcome.pools_found,
             elapsed_ms,
+            cpu_time_ms,
+            peak_heap_delta_bytes,
             incomplete_windows,
         });
+        if let Some(gap) = head_gaps
+            .iter_mut()
+            .rev()
+            .find(|gap| gap.recovering_tick.is_none())
+        {
+            gap.recovering_tick = Some(tick_index);
+            gap.recovery_ms = Some(start.elapsed().as_millis() - gap.detected_at_ms);
+        }
         last_block = head;
     }
     let latencies: Vec<u128> = ticks.iter().map(|tick| tick.elapsed_ms).collect();
+    let observed_gap_blocks = head_gaps.iter().map(|gap| gap.missed_blocks).sum();
+    let recovered_gap_blocks = head_gaps
+        .iter()
+        .filter(|gap| gap.recovering_tick.is_some())
+        .map(|gap| gap.missed_blocks)
+        .sum();
+    let unrecovered_gap_rate_observed = (observed_gap_blocks > 0)
+        .then(|| (observed_gap_blocks - recovered_gap_blocks) as f64 / observed_gap_blocks as f64);
+    let total_cpu_time_ms = ticks
+        .iter()
+        .filter_map(|tick| tick.cpu_time_ms)
+        .reduce(|total, value| total.saturating_add(value));
+    let peak_heap_delta_bytes = ticks
+        .iter()
+        .map(|tick| tick.peak_heap_delta_bytes)
+        .max()
+        .unwrap_or(0);
     let report = Report {
         chain_id: args.chain.chain_id(),
         duration_ms: start.elapsed().as_millis(),
         poll_ms: args.poll_ms,
+        head_gaps,
         blocks: ticks.iter().map(|tick| tick.blocks).sum(),
         pools: ticks.iter().map(|tick| tick.pools).sum(),
         p50_latency_ms: percentile(&latencies, 0.50),
         p99_latency_ms: percentile(&latencies, 0.99),
         incomplete_windows: ticks.iter().map(|tick| tick.incomplete_windows).sum(),
+        total_cpu_time_ms,
+        peak_heap_delta_bytes,
+        observed_gap_blocks,
+        recovered_gap_blocks,
+        unrecovered_gap_rate_observed,
         ticks,
-        caveat: "Latency is observed-head to committed discovery outcome; no external indexer is involved.".to_string(),
+        caveat: "Latency is observed-head to committed discovery outcome; no external indexer is involved. Head gaps are detected polling intervals, not a replayed reorg, and gap recovery counts ranges re-scanned from the next head.".to_string(),
     };
     fs::write(args.out, serde_json::to_vec_pretty(&report)?)?;
     let _ = fs::remove_file(&db);

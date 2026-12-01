@@ -28,7 +28,19 @@ cargo run -j 2 -p mev-scout-core --example discovery_backend_bench -- \
   --out bench/acquisition/avalanche-w1.json
 ```
 
-The report records runtime capabilities, elapsed time, blocks/s, canonical pools/s, RPC attempts, response bytes, retries, failed windows, p50/p99 latency and a completeness caveat. Unsupported backends are reported as `unsupported`, never as zero-throughput successful runs.
+The report records runtime capabilities, elapsed time, per-backend process CPU time, allocator-tracked peak heap delta, blocks/s, canonical pools/s, RPC attempts, response bytes, retries, failed windows, p50/p99 latency and a completeness caveat. Unsupported backends are reported as `unsupported`, never as zero-throughput successful runs.
+
+An optional independent reference can be supplied to compute reference-scoped missed events:
+
+```bash
+cargo run -j 2 -p mev-scout-core --example discovery_backend_bench -- \
+  --rpc "$AVALANCHE_RPC" --chain avalanche \
+  --from 99833048 --to 99836394 --batch 64 --rps 1 \
+  --reference bench/reference/curve-avalanche-main-2026-11-29.json \
+  --out bench/acquisition/avalanche-w1.json
+```
+
+`--reference` may be repeated. Each file uses the canonical reference format in `docs/POOL_SOURCE_MATRIX.md`; `matched_reference_events`, `missed_reference_events`, `additional_reference_events` and `missed_event_rate` are measured against the union of those files. The tier/completeness labels are carried into the report. A provider-limited Tier B reference cannot prove chain-wide completeness, and no missed-event rate is emitted when no reference is supplied.
 
 Continuous block-to-Master latency can be measured separately without external adapters:
 
@@ -37,6 +49,8 @@ cargo run -j 2 -p mev-scout-core --example continuous_discovery_bench -- \
   --rpc "$AVALANCHE_RPC" --chain avalanche --seconds 30 --poll-ms 2000 \
   --out bench/acquisition/avalanche-continuous-w1.json
 ```
+
+The continuous report adds per-tick CPU/allocator-tracked peak heap, observed head gaps, the range re-scanned from the next head after a gap, and an observed unrecovered-gap rate. These are polling-gap measurements, not replayed reorgs or true missed-event recall; an actual chain reorg still needs the separate scanner/Live acceptance coverage.
 
 ## Interpreting results
 
