@@ -5,6 +5,9 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
 use alloy::primitives::{address, Address};
 use mev_scout_core::cache::SqliteStore;
@@ -1165,4 +1168,19 @@ fn canonical_pool_key_text_forms_are_stable() {
     };
     assert_eq!(typed.to_string().parse::<PoolKey>().unwrap(), typed);
     assert!("43114:evm_pool_address:0x1234".parse::<PoolKey>().is_err());
+}
+
+#[test]
+fn list_master_inventory_keys_does_not_deadlock() {
+    let path = temp_db("inventory-list-no-deadlock");
+    let store = SqliteStore::open_with_chain_id(&path, 43114).unwrap();
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let keys = store.list_master_inventory_keys().unwrap();
+        let _ = tx.send(keys);
+    });
+    let keys = rx
+        .recv_timeout(Duration::from_secs(3))
+        .expect("list_master_inventory_keys deadlocked on the connection mutex");
+    assert!(keys.is_empty());
 }

@@ -65,12 +65,14 @@ impl super::SqliteStore {
     }
 
     pub fn list_master_inventory_keys(&self) -> anyhow::Result<Vec<String>> {
+        // Read metadata before acquiring the connection mutex: `Self::conn`
+        // returns a non-reentrant guard, so calling `chain_id()` while the
+        // guard is held deadlocks.
+        let chain_id = self.chain_id() as i64;
         let conn = self.conn();
         let mut stmt = conn
             .prepare("SELECT pool_key FROM pool_identity WHERE chain_id = ?1 ORDER BY pool_key")?;
-        let rows = stmt.query_map(params![self.chain_id() as i64], |row| {
-            row.get::<_, String>(0)
-        })?;
+        let rows = stmt.query_map(params![chain_id], |row| row.get::<_, String>(0))?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
