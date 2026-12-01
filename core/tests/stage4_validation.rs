@@ -374,6 +374,13 @@ fn stale_and_orphaned_probes_suspend_readiness_without_deleting_rows() {
     assert!(orphaned >= 1);
     assert!(store.quoteable_pool_keys().unwrap().is_empty());
     assert_eq!(store.list_discovered_pools().unwrap().len(), 1);
+    // CA-13: the legacy compatibility read is explicitly orphan-agnostic. The
+    // row stays visible for replay/backtest, while readiness above is suspended;
+    // callers must not infer admission from this Some value.
+    assert!(store
+        .get_discovered_pool(&key.legacy_address())
+        .unwrap()
+        .is_some());
 
     let conn = Connection::open(&path).unwrap();
     let state: String = conn

@@ -1951,8 +1951,9 @@ pub struct ReceiptScanOptions<'a> {
 }
 
 /// Outcome of a receipts scan. `failed_windows` is the exact list of ranges
-/// that must be re-scanned: callers should only advance the discovery
-/// watermark when it is empty.
+/// that must be re-scanned: Stage 3 `finalize_receipt_scan_window` downgrades
+/// coverage to `provider_limited` and withholds cursor advancement whenever it
+/// is non-empty. The legacy discovery watermark is not consulted.
 pub struct ReceiptScanResult {
     pub pools: Vec<DiscoveredPool>,
     pub active_blocks: HashSet<u64>,
@@ -2127,11 +2128,14 @@ pub async fn discover_pools_from_receipts(
     })
 }
 
-/// Post-discovery health check: queries on-chain state for V2/Solidly/Camelot
-/// pools (getReserves) and V3 pools (liquidity) to filter out drained or paused
-/// pools. Only pools with non-zero reserves/liquidity are kept.
+/// Legacy secondary health check: queries on-chain state for V2/Solidly/Camelot
+/// pools (getReserves) and V3 pools (liquidity) to flag drained or paused pools.
 ///
-/// Returns the filtered list and a count of removed pools.
+/// Non-authoritative. Rows are never removed from Master Inventory here; the
+/// result only feeds `drained_addresses` as extra Stage 4 evidence, where the
+/// scoped quote probes still decide admission. RPC errors keep the pool.
+///
+/// Returns the retained list and a count of pools that failed the probe.
 pub async fn health_check_pools(
     rpc: &RpcClient,
     pools: Vec<DiscoveredPool>,

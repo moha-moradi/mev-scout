@@ -274,7 +274,20 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert!(matches!(typed, PoolKey::EvmSingletonTypedPool { .. }));
+        match &typed {
+            PoolKey::EvmSingletonTypedPool {
+                pool_type,
+                pool_id: id,
+                ..
+            } => {
+                // Production still cannot decode the Infinity pool-type word,
+                // so the typed namespace is explicitly provisional. References
+                // generated from the same row must use the same "unknown" tag.
+                assert_eq!(pool_type, "unknown");
+                assert_eq!(id, &pool_id);
+            }
+            other => panic!("expected typed singleton key, got {other}"),
+        }
         assert_eq!(typed.to_string().parse::<PoolKey>().unwrap(), typed);
     }
 

@@ -51,6 +51,14 @@ pub async fn cmd_discover(
         }
         _ => match args.cursor_key.as_deref() {
             Some(cursor_key) => {
+                // Config can imply modes the CLI flags do not; keep the cursor
+                // path mutually exclusive with them before claiming a window.
+                if opts.incremental {
+                    anyhow::bail!("--cursor-key cannot be combined with incremental discovery");
+                }
+                if opts.continuous {
+                    anyhow::bail!("--cursor-key cannot be combined with continuous discovery");
+                }
                 let from = args
                     .block_range
                     .from_block

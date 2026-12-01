@@ -242,6 +242,83 @@ fn remote_registry_for_mode(source: &str, enrich: bool) -> remote_src::RemoteAda
     }
 }
 
+/// Stage 3 scan-type tag for a remote bootstrap snapshot. Remote sources have
+/// no block range, so this window is a single-head annotation and its coverage
+/// is never `exhaustive`.
+const REMOTE_BOOTSTRAP_SCAN_TYPE: &str = "remote_bootstrap";
+
+/// Record the remote bootstrap as a first-class Stage 3 attempt.
+///
+/// Remote adapters cannot prove exhaustive block coverage, so this window is
+/// always `bounded` (or `provider_limited` on partial failure) and therefore
+/// never advances an exhaustion cursor. Provider cost, page cursor and snapshot
+/// hash are persisted in `scan_attempt.metrics_json` for later evidence.
+fn record_remote_bootstrap_window(
+    cache: &SqliteStore,
+    chain_id: u64,
+    run_id: &str,
+    head_block: u64,
+    head_hash: Option<&str>,
+    result: &crate::pool::discovery::source::SourceResult<DiscoveredPool>,
+) -> anyhow::Result<crate::cache::WindowFinalizeOutcome> {
+    let claim = cache.claim_window(
+        chain_id,
+        "remote",
+        REMOTE_BOOTSTRAP_SCAN_TYPE,
+        DISCOVERY_SUBJECT,
+        head_block,
+        head_block,
+    )?;
+    if claim.state == "complete" {
+        cache.mark_window(&claim.window_key, "running", "unknown", None, None, None)?;
+    }
+    let attempt_no = cache.begin_scan_attempt(&claim.window_key, Some(run_id))?;
+    let coverage = if result.errors.is_empty() {
+        "bounded"
+    } else {
+        "provider_limited"
+    };
+    let success = [(head_block, head_block)];
+    let failed = [(head_block, head_block)];
+    let (successful, failed): (&[(u64, u64)], &[(u64, u64)]) = if result.errors.is_empty() {
+        (&success, &[])
+    } else {
+        (&[], &failed)
+    };
+    let metrics = serde_json::json!({
+        "provider": result.source,
+        "declared_coverage": result.coverage.as_str(),
+        "cursor_key": result.cursor_key,
+        "snapshot_hash": result.snapshot_hash,
+        "cost": result.cost,
+        "values": result.values.len(),
+        "errors": result.errors.len(),
+        "block_anchor": head_block,
+    })
+    .to_string();
+    let error = (!result.errors.is_empty())
+        .then(|| serde_json::to_string(&result.errors).unwrap_or_default());
+    cache.finalize_scan_window(
+        &claim.window_key,
+        crate::cache::WindowFinalize {
+            chain_id,
+            source: "remote",
+            scan_type: REMOTE_BOOTSTRAP_SCAN_TYPE,
+            subject: DISCOVERY_SUBJECT,
+            request_kind: "snapshot",
+            run_id: Some(run_id),
+            attempt_no: Some(attempt_no),
+            head_hash,
+            coverage,
+            cursor_key: result.cursor_key.as_deref(),
+            successful,
+            failed,
+            error: error.as_deref(),
+            metrics_json: Some(&metrics),
+        },
+    )
+}
+
 async fn fetch_remote(
     chain_name: ChainName,
     max_pools: Option<usize>,
@@ -575,6 +652,13 @@ async fn run_factory_enumeration(
     } else {
         (&[], &failed_window)
     };
+    let factory_metrics = serde_json::json!({
+        "cost": result.cost,
+        "values": result.values.len(),
+        "errors": result.errors.len(),
+        "head_hash": head_hash,
+    })
+    .to_string();
     let outcome = cache.finalize_scan_window(
         &claim.window_key,
         crate::cache::WindowFinalize {
@@ -591,6 +675,7 @@ async fn run_factory_enumeration(
             successful,
             failed,
             error: error.as_deref(),
+            metrics_json: Some(&factory_metrics),
         },
     )?;
     progress.log(&format!(
@@ -1072,6 +1157,7 @@ async fn scan_discovery_window(
                     successful: &[],
                     failed: &failed,
                     error: Some("scan failed; see job log"),
+                    metrics_json: None,
                 },
             );
             if let Err(mark_error) = outcome {
@@ -1097,6 +1183,7 @@ async fn scan_discovery_window(
             successful: &successful,
             failed: &[],
             error: None,
+            metrics_json: None,
         },
     )?;
     anyhow::ensure!(
@@ -1192,6 +1279,7 @@ fn finalize_receipt_scan_window(
             successful: &successful,
             failed: failed_windows,
             error: error.as_deref(),
+            metrics_json: None,
         },
     )
 }
@@ -2007,9 +2095,29 @@ pub async fn job_discover(
             guard.metadata = serde_json::json!({
                 "source_mode": source,
                 "coverage": remote_result.coverage.as_str(),
-                "errors": remote_result.errors,
+                "cursor_key": remote_result.cursor_key,
+                "snapshot_hash": remote_result.snapshot_hash,
+                "cost": remote_result.cost,
+                "errors": &remote_result.errors,
             })
             .to_string();
+        }
+        let bookkeeping_run = remote_run_id.as_deref().unwrap_or(&run_id);
+        match record_remote_bootstrap_window(
+            &cache,
+            chain_id,
+            bookkeeping_run,
+            to,
+            head_hash_text.as_deref(),
+            &remote_result,
+        ) {
+            Ok(outcome) => progress.log(&format!(
+                "Remote bootstrap window: {} ({}, cursor_advanced={})",
+                outcome.state, outcome.coverage, outcome.cursor_advanced
+            )),
+            Err(error) => {
+                tracing::warn!("failed to record remote bootstrap scan window: {error:#}")
+            }
         }
         remote_pools = remote_result.values;
         progress.log(&format!(

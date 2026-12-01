@@ -162,6 +162,7 @@ impl TwoHopArbDetector {
                 gas_cost_wei,
                 path: None,
                 route_tokens: Some(vec![token_in, shared_token, token_out]),
+                pool_manager: Some(pm),
             },
         ))
     }

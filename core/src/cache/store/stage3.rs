@@ -13,7 +13,7 @@ use super::{v14, SqliteStore};
 
 const REQUEST_KINDS: &[&str] = &["block_range", "time_range", "cursor", "snapshot"];
 const RUN_STATUSES: &[&str] = &["running", "complete", "partial", "failed", "cancelled"];
-const WINDOW_STATES: &[&str] = &["pending", "running", "complete", "partial", "failed"];
+
 const COVERAGE_CLASSES: &[&str] = &["exhaustive", "bounded", "provider_limited", "unknown"];
 
 /// Persisted position of one source/scan subject.
@@ -44,6 +44,9 @@ pub struct WindowFinalize<'a> {
     pub successful: &'a [(u64, u64)],
     pub failed: &'a [(u64, u64)],
     pub error: Option<&'a str>,
+    /// Optional provider cost/coverage counters. Persisted on the closed
+    /// `scan_attempt`; never used to decide coverage or cursor movement.
+    pub metrics_json: Option<&'a str>,
 }
 
 /// Result of [`SqliteStore::finalize_scan_window`].
@@ -133,15 +136,18 @@ fn finish_attempt_on(
     state: &str,
     coverage: &str,
     error: Option<&str>,
+    metrics_json: Option<&str>,
 ) -> anyhow::Result<()> {
     conn.execute(
-        "UPDATE scan_attempt SET state = ?1, coverage = ?2, finished_at = ?3, error = ?4
-         WHERE window_key = ?5 AND attempt_no = ?6 AND state = 'running'",
+        "UPDATE scan_attempt SET state = ?1, coverage = ?2, finished_at = ?3,
+                error = ?4, metrics_json = ?5
+         WHERE window_key = ?6 AND attempt_no = ?7 AND state = 'running'",
         params![
             state,
             coverage,
             v14::now_string(),
             error,
+            metrics_json,
             window_key,
             attempt_no
         ],
@@ -305,80 +311,6 @@ impl SqliteStore {
         result
     }
 
-    /// Close an attempt with its final state/coverage and optional metrics.
-    pub fn finish_scan_attempt(
-        &self,
-        window_key: &str,
-        attempt_no: i64,
-        state: &str,
-        coverage: &str,
-        error: Option<&str>,
-        metrics_json: Option<&str>,
-    ) -> anyhow::Result<()> {
-        validate_choice("window state", state, WINDOW_STATES)?;
-        validate_choice("coverage", coverage, COVERAGE_CLASSES)?;
-        let conn = self.conn();
-        let updated = conn.execute(
-            "UPDATE scan_attempt SET state = ?1, coverage = ?2, finished_at = ?3,
-                    error = ?4, metrics_json = ?5
-             WHERE window_key = ?6 AND attempt_no = ?7 AND state = 'running'",
-            params![
-                state,
-                coverage,
-                v14::now_string(),
-                error,
-                metrics_json,
-                window_key,
-                attempt_no
-            ],
-        )?;
-        anyhow::ensure!(
-            updated == 1,
-            "scan attempt {window_key}/{attempt_no} is not running"
-        );
-        Ok(())
-    }
-
-    /// Record one contiguous successfully scanned sub-range of a window.
-    pub fn upsert_scan_segment(
-        &self,
-        window_key: &str,
-        run_id: Option<&str>,
-        from_block: u64,
-        to_block: u64,
-        state: &str,
-        coverage: &str,
-        head_hash: Option<&str>,
-        error: Option<&str>,
-    ) -> anyhow::Result<()> {
-        anyhow::ensure!(from_block <= to_block, "scan segment has inverted bounds");
-        validate_choice("window state", state, WINDOW_STATES)?;
-        validate_choice("coverage", coverage, COVERAGE_CLASSES)?;
-        let conn = self.conn();
-        conn.execute(
-            "INSERT INTO scan_segment
-             (window_key, run_id, from_block, to_block, state, coverage,
-              head_hash, error, observed_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-             ON CONFLICT(window_key, from_block, to_block) DO UPDATE SET
-                 run_id = excluded.run_id, state = excluded.state,
-                 coverage = excluded.coverage, head_hash = excluded.head_hash,
-                 error = excluded.error, observed_at = excluded.observed_at",
-            params![
-                window_key,
-                run_id,
-                from_block as i64,
-                to_block as i64,
-                state,
-                coverage,
-                head_hash,
-                error,
-                v14::now_string(),
-            ],
-        )?;
-        Ok(())
-    }
-
     /// Read a per-source cursor. Absence is a legitimate "never scanned" state.
     pub fn scan_cursor(
         &self,
@@ -405,84 +337,6 @@ impl SqliteStore {
                 },
             )
             .optional()?)
-    }
-
-    /// Advance a cursor. Block positions never move backwards; cursor/page
-    /// requests may legitimately change key or head hash at the same block.
-    pub fn advance_scan_cursor(
-        &self,
-        chain_id: u64,
-        source: &str,
-        scan_type: &str,
-        subject: &str,
-        request_kind: &str,
-        cursor_block: Option<u64>,
-        cursor_key: Option<&str>,
-        head_hash: Option<&str>,
-    ) -> anyhow::Result<bool> {
-        validate_choice("request kind", request_kind, REQUEST_KINDS)?;
-        let conn = self.conn();
-        conn.execute_batch("BEGIN IMMEDIATE;")?;
-        let result = (|| -> anyhow::Result<bool> {
-            let current: Option<ScanCursorState> = conn
-                .query_row(
-                    "SELECT cursor_block, cursor_key, head_hash FROM scan_cursor
-                     WHERE chain_id = ?1 AND source = ?2 AND scan_type = ?3
-                       AND subject = ?4 AND request_kind = ?5",
-                    params![chain_id as i64, source, scan_type, subject, request_kind],
-                    |row| {
-                        Ok(ScanCursorState {
-                            cursor_block: row.get::<_, Option<i64>>(0)?.map(|v| v as u64),
-                            cursor_key: row.get(1)?,
-                            head_hash: row.get(2)?,
-                        })
-                    },
-                )
-                .optional()?;
-            if let Some(existing) = &current {
-                let regressed = match (existing.cursor_block, cursor_block) {
-                    (Some(old), Some(new)) => new < old,
-                    (Some(_), None) => true,
-                    _ => false,
-                };
-                if regressed {
-                    return Ok(false);
-                }
-            }
-            conn.execute(
-                "INSERT INTO scan_cursor
-                 (chain_id, source, scan_type, subject, request_kind,
-                  cursor_block, cursor_key, head_hash, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-                 ON CONFLICT(chain_id, source, scan_type, subject, request_kind)
-                 DO UPDATE SET cursor_block = excluded.cursor_block,
-                     cursor_key = excluded.cursor_key, head_hash = excluded.head_hash,
-                     updated_at = excluded.updated_at",
-                params![
-                    chain_id as i64,
-                    source,
-                    scan_type,
-                    subject,
-                    request_kind,
-                    cursor_block.map(|v| v as i64),
-                    cursor_key,
-                    head_hash,
-                    v14::now_string(),
-                ],
-            )?;
-            Ok(current
-                .as_ref()
-                .map(|old| {
-                    old.cursor_block != cursor_block || old.cursor_key.as_deref() != cursor_key
-                })
-                .unwrap_or(true))
-        })();
-        if result.is_err() {
-            let _ = conn.execute_batch("ROLLBACK;");
-        } else {
-            conn.execute_batch("COMMIT;")?;
-        }
-        result
     }
 
     /// Close a claimed window from recorded segments. This is the only Stage 3
@@ -671,6 +525,7 @@ impl SqliteStore {
                     &state,
                     attempt_coverage,
                     error_text,
+                    input.metrics_json,
                 )?;
             }
 

@@ -210,6 +210,25 @@ pub(crate) struct StagedRefresh {
     pub deferred: Vec<BudgetDeferral>,
 }
 
+/// Selected scopes whose staged state is missing or reports drained/paused.
+///
+/// This is the live loop's runtime feedback path: a pool can become unhealthy
+/// after admission, and re-quoting it forever would burn RPC budget. The caller
+/// suspends its probes (Stage 4 evidence is retained) so readiness recomputes
+/// and the next refresh excludes it.
+fn unhealthy_scope_keys(manager: &PoolManager, selected: &[ReadinessScope]) -> Vec<PoolKey> {
+    selected
+        .iter()
+        .filter(|scope| match manager.pool_address(&scope.pool_key) {
+            Some(address) => manager
+                .get(&address)
+                .is_none_or(|state| state.is_unhealthy()),
+            None => true,
+        })
+        .map(|scope| scope.pool_key.clone())
+        .collect()
+}
+
 /// Revision-aware refresh staging: a pool whose `(status_revision, probe_id)`
 /// fingerprint is unchanged keeps its current state without any RPC; new or
 /// changed pools are initialized from chain in a scratch manager and merged.
@@ -1254,6 +1273,47 @@ impl<'a> LiveContext<'a> {
             reinitialized,
             deferred: _,
         } = staged;
+        // Drain/permanent-failure feedback. Marking probes stale is the same
+        // writer-owned suspension discover uses; admission itself stays owned
+        // by the Stage 4 store, never by the in-memory manager.
+        let unhealthy = unhealthy_scope_keys(&manager, &selected);
+        if !unhealthy.is_empty() {
+            let mut suspended = 0usize;
+            let mut removed_keys = Vec::with_capacity(unhealthy.len());
+            for key in &unhealthy {
+                match self.inventory_cache.mark_pool_probes_stale(key) {
+                    Ok(staled) => suspended += staled,
+                    Err(error) => tracing::warn!(
+                        pool = %key,
+                        "failed to suspend unhealthy live pool: {error:#}"
+                    ),
+                }
+                applied.remove(key);
+                removed_keys.push(key.to_string());
+            }
+            let unhealthy_addresses: HashSet<Address> = unhealthy
+                .iter()
+                .filter_map(|key| manager.pool_address(key))
+                .collect();
+            manager.retain_pools(|state| !unhealthy_addresses.contains(&state.info().address));
+            let deferrals: Vec<LiveDeferral> = removed_keys
+                .iter()
+                .map(|key| LiveDeferral {
+                    session_run_id: &self.session_run_id,
+                    pool_key: key,
+                    scope: "*",
+                    code: "drained_at_init",
+                    detail: Some("quote-scoped state is missing, drained, or paused"),
+                    registry_revision: revision,
+                })
+                .collect();
+            record_deferrals(&self.cache, &deferrals);
+            self.progress.log(&format!(
+                "Suspended {} unhealthy pool(s) during refresh ({} probe(s) marked stale)",
+                unhealthy.len(),
+                suspended
+            ));
+        }
         let keys_before: HashMap<Address, String> = manager
             .pool_addresses()
             .into_iter()

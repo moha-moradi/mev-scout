@@ -73,8 +73,12 @@ struct Metrics {
     false_positives: usize,
     candidate_recall: f64,
     profitable_rate: f64,
-    simulation_success_rate: f64,
-    simulated_net_pnl: String,
+    /// Sum of detector-quoted net profit at the frozen snapshot. This is a
+    /// quote-time estimate, not an execution or fill simulation.
+    quoted_net_profit_wei: String,
+    /// Always false: this harness does not simulate execution, so it cannot
+    /// report a fill/success rate.
+    execution_simulated: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -290,12 +294,8 @@ fn metrics(
         } else {
             profitable as f64 / candidates.len() as f64
         },
-        simulation_success_rate: if candidates.is_empty() {
-            0.0
-        } else {
-            candidates.len() as f64 / candidates.len() as f64
-        },
-        simulated_net_pnl: net_pnl.to_string(),
+        quoted_net_profit_wei: net_pnl.to_string(),
+        execution_simulated: false,
     }
 }
 
@@ -444,7 +444,7 @@ fn run() -> Result<()> {
             .filter(|key| !reference.contains(key.as_str()))
             .cloned()
             .collect(),
-        caveat: "Reference is an independent brute-force V2/V3 quote enumerator over the supplied frozen snapshot; it is not landed-opportunity recall.".to_string(),
+        caveat: "Reference is an independent brute-force V2/V3 quote enumerator over the supplied frozen snapshot; it is not landed-opportunity recall, and quoted profit is not an execution/fill simulation.".to_string(),
     };
     let json = serde_json::to_string_pretty(&report)?;
     if let Some(out) = out_path {

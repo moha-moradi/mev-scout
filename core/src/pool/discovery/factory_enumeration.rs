@@ -23,6 +23,8 @@ pub enum EnumerationSupport {
     /// requires an external token/fee candidate list, so it is not exhaustive.
     PairLookup,
     /// Registry listing such as `pool_count()` + `pool_list(uint256)`.
+    /// Declared for protocols whose ABI exposes a registry, but no production
+    /// adapter implements this primitive yet; such rows must stay non-exhaustive.
     RegistryList,
     /// No exhaustive on-chain enumeration (singleton or event-only pools).
     Unsupported,
@@ -68,7 +70,10 @@ pub const SUPPORT_MATRIX: &[FactoryEnumerationSupport] = &[
     FactoryEnumerationSupport {
         protocol: "curve_ng",
         support: EnumerationSupport::RegistryList,
-        exhaustive: true,
+        // Registry listing is declared by Curve NG, but only pair-array
+        // enumeration is implemented in production. Claiming exhaustive here
+        // would let an empty registry look like full chain coverage.
+        exhaustive: false,
     },
     FactoryEnumerationSupport {
         protocol: "balancer_v2",
@@ -338,6 +343,12 @@ mod tests {
         assert!(!unknown.exhaustive);
         assert!(support_for("UNISWAP_V2").exhaustive);
         assert!(!support_for("uniswap_v3").exhaustive);
+        let curve = support_for("curve_ng");
+        assert_eq!(curve.support, EnumerationSupport::RegistryList);
+        assert!(
+            !curve.exhaustive,
+            "unimplemented registry listing must not claim exhaustive coverage"
+        );
     }
 
     #[test]

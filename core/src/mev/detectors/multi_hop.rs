@@ -457,6 +457,7 @@ impl MultiHopArbDetector {
                     gas_cost_wei,
                     path: Some(walk),
                     route_tokens,
+                    pool_manager: Some(pm),
                 },
             ));
         }

@@ -76,6 +76,7 @@ fn finalize(
                 successful,
                 failed,
                 error: (!failed.is_empty()).then_some("provider returned a failed range"),
+                metrics_json: None,
             },
         )
         .unwrap()
@@ -310,6 +311,7 @@ fn time_range_cursors_are_separate_from_block_range_cursors() {
                 successful: &[(100, 200)],
                 failed: &[],
                 error: None,
+                metrics_json: None,
             },
         )
         .unwrap();
@@ -334,6 +336,7 @@ fn time_range_cursors_are_separate_from_block_range_cursors() {
                 successful: &[(300, 400)],
                 failed: &[],
                 error: None,
+                metrics_json: None,
             },
         )
         .unwrap();
@@ -380,6 +383,7 @@ fn cursor_key_is_persisted_only_with_a_verified_advance() {
                 successful: &[(100, 200)],
                 failed: &[],
                 error: None,
+                metrics_json: None,
             },
         )
         .unwrap();
@@ -409,6 +413,7 @@ fn cursor_key_is_persisted_only_with_a_verified_advance() {
                 successful: &[(201, 300)],
                 failed: &[],
                 error: None,
+                metrics_json: None,
             },
         )
         .unwrap();

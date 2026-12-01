@@ -204,7 +204,7 @@ pub(super) fn blend_gas_limit(
 
 /// Shared arbitrary-arbitrage opportunity fields; the front-ends supply only
 /// their differentiating values (strategy, address endpoints, path).
-pub(super) struct ArbOpportunityInput {
+pub(super) struct ArbOpportunityInput<'a> {
     pub(super) strategy: Strategy,
     pub(super) block_number: u64,
     pub(super) tx_index: usize,
@@ -220,18 +220,75 @@ pub(super) struct ArbOpportunityInput {
     pub(super) gas_cost_wei: u128,
     pub(super) path: Option<Vec<Address>>,
     pub(super) route_tokens: Option<Vec<Address>>,
+    /// Pool manager used to derive singleton-aware route identity. Detectors
+    /// always supply it; unit tests may omit it to build a bare opportunity.
+    pub(super) pool_manager: Option<&'a PoolManager>,
+}
+
+/// Canonical route identity for an arb opportunity.
+///
+/// Returns the full `PoolKey` strings (only when every leg resolves) and the
+/// canonical dedup id derived from them. Ordinary address pools keep the legacy
+/// two-address canonical component, so historical IDs stay byte-identical; a
+/// singleton leg replaces both with its full 32-byte PoolId.
+fn canonical_route_identity(
+    pm: &PoolManager,
+    strategy: Strategy,
+    route: &[Address],
+    token_in: Address,
+    token_out: Address,
+) -> (Option<Vec<String>>, Option<String>) {
+    if route.is_empty() {
+        return (None, None);
+    }
+    let keys: Vec<String> = route
+        .iter()
+        .filter_map(|address| pm.pool_key(address))
+        .map(|key| key.to_string())
+        .collect();
+    // A partial key list would change the canonical component for singleton
+    // routes, so only emit identity when every leg was resolvable.
+    if keys.len() != route.len() {
+        return (None, None);
+    }
+    let pool_keys = keys
+        .iter()
+        .any(|key| key.contains(":evm_singleton"))
+        .then_some(keys.clone());
+    let canonical_id = crate::types::compute_canonical_id(crate::types::CanonicalIdParts {
+        strategy,
+        pool_a: route[0],
+        pool_b: *route.last().unwrap_or(&route[0]),
+        token_in,
+        token_out,
+        pool_keys: pool_keys.clone(),
+        underlying_pools_hash: None,
+        router_version: None,
+        funding_source: None,
+    });
+    (pool_keys, Some(canonical_id))
 }
 
 /// Build a fully-populated `MevOpportunity` from the shared arb fields.
-pub(super) fn build_arb_opportunity(input: ArbOpportunityInput) -> MevOpportunity {
+pub(super) fn build_arb_opportunity(input: ArbOpportunityInput<'_>) -> MevOpportunity {
+    let (pool_keys, canonical_id) = match input.pool_manager {
+        Some(pm) => {
+            let route = input
+                .path
+                .clone()
+                .unwrap_or_else(|| vec![input.pool_a, input.pool_b]);
+            canonical_route_identity(pm, input.strategy, &route, input.token_in, input.token_out)
+        }
+        None => (None, None),
+    };
     MevOpportunity {
-        canonical_id: None,
+        canonical_id,
         block_number: input.block_number,
         tx_index: input.tx_index,
         strategy: input.strategy,
         pool_a: input.pool_a,
         pool_b: input.pool_b,
-        pool_keys: None,
+        pool_keys,
         token_in: input.token_in,
         token_out: input.token_out,
         input_amount: U256::from(input.input_amount),
@@ -484,9 +541,93 @@ mod tests {
             gas_cost_wei: 21_000,
             path: None,
             route_tokens: None,
+            pool_manager: None,
         });
         assert_eq!(opp.detection_path, Some(DetectionPath::Replay));
         assert_eq!(opp.strategy, Strategy::TwoHopArb);
+    }
+
+    fn pancake_infinity_pool(
+        singleton: Address,
+        pool_id: [u8; 32],
+        token0: Address,
+        token1: Address,
+    ) -> PoolState {
+        use crate::pool::state::{PoolInfo, UniswapV3PoolState};
+        let synthetic = Address::from_slice(&pool_id[12..]);
+        PoolState::PancakeInfinity(UniswapV3PoolState {
+            info: PoolInfo {
+                address: synthetic,
+                token0,
+                token1,
+                fee: 3000,
+                dex_type: DexType::PancakeInfinity,
+                pool_id: Some(pool_id),
+                factory: Some(singleton),
+                ..Default::default()
+            },
+            sqrt_price_x96: U256::from(1u64) << 96,
+            tick: 0,
+            liquidity: 1_000_000,
+            ticks: std::collections::BTreeMap::new(),
+            fee_growth_global_0_x128: U256::ZERO,
+            fee_growth_global_1_x128: U256::ZERO,
+        })
+    }
+
+    #[test]
+    fn singleton_route_identity_uses_full_pool_ids() {
+        let singleton = Address::repeat_byte(0x44);
+        let mut id_a = [0u8; 32];
+        id_a[0] = 1;
+        id_a[31] = 0xaa;
+        let mut id_b = [0u8; 32];
+        id_b[0] = 2;
+        id_b[31] = 0xbb;
+        let token_in = Address::repeat_byte(0x11);
+        let token_out = Address::repeat_byte(0x22);
+        let mut pm = PoolManager::new().with_chain_id(97);
+        let state_a = pancake_infinity_pool(singleton, id_a, token_in, token_out);
+        let state_b = pancake_infinity_pool(singleton, id_b, token_out, token_in);
+        let addr_a = state_a.info().address;
+        let addr_b = state_b.info().address;
+        pm.add_pool(state_a);
+        pm.add_pool(state_b);
+
+        let opp = build_arb_opportunity(ArbOpportunityInput {
+            strategy: Strategy::TwoHopArb,
+            block_number: 1,
+            tx_index: 0,
+            timestamp: 100,
+            pool_a: addr_a,
+            pool_b: addr_b,
+            token_in,
+            token_out,
+            input_amount: 1_000,
+            expected_profit: U256::from(10u64),
+            raw_profit: None,
+            slippage: SlippageProfits {
+                p1: None,
+                m1: None,
+                p2: None,
+                m2: None,
+            },
+            gas_cost_wei: 21_000,
+            path: None,
+            route_tokens: None,
+            pool_manager: Some(&pm),
+        });
+
+        let keys = opp.pool_keys.expect("singleton route keys");
+        assert_eq!(keys.len(), 2);
+        assert!(keys
+            .iter()
+            .all(|key| key.contains("evm_singleton_typed_pool")));
+        assert!(keys.iter().all(|key| !key.ends_with(&"0".repeat(40))));
+        let canonical = opp.canonical_id.expect("canonical id");
+        assert!(canonical.contains(&keys[0]));
+        assert!(canonical.contains(&keys[1]));
+        assert_ne!(keys[0], keys[1]);
     }
 
     #[test]

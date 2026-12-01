@@ -205,12 +205,24 @@ pub struct DiscoverArgs {
     /// Queries the cache for the highest creation_block and scans from there.
     /// Implied automatically when no range flag is given and the pool cache is
     /// already populated.
-    #[arg(long)]
+    #[arg(long, conflicts_with_all = ["continuous", "cursor_key"], help_heading = "Discovery")]
     pub incremental: bool,
 
     /// Run local head-polling discovery until cancelled. Requires a local-only
     /// source (`onchain` or `receipts`) and disables all external adapters.
-    #[arg(long, conflicts_with_all = ["from_time", "to_time", "cursor_key"], help_heading = "Discovery")]
+    #[arg(
+        long,
+        conflicts_with_all = [
+            "from_time",
+            "to_time",
+            "cursor_key",
+            "incremental",
+            "enumerate_factories",
+            "dexscreener_enrich",
+            "defillama_market",
+        ],
+        help_heading = "Discovery"
+    )]
     pub continuous: bool,
 
     /// Override [discover].continuous_poll_ms (milliseconds).
@@ -250,13 +262,15 @@ pub struct DiscoverArgs {
     )]
     pub to_time: Option<u64>,
 
-    /// Resume an opaque provider page with an explicit numeric block anchor.
-    /// The token is stored on a cursor-specific Stage 3 scan cursor.
+    /// Annotate a provider page cursor. The explicit --from-block/--to-block
+    /// range is the authoritative scan window; the token is stored as cursor
+    /// metadata only and does not itself paginate a provider (adapters return
+    /// one page per invocation).
     #[arg(
         long,
         value_name = "TOKEN",
         requires_all = ["from_block", "to_block"],
-        conflicts_with_all = ["from_time", "to_time", "continuous"],
+        conflicts_with_all = ["from_time", "to_time", "continuous", "incremental"],
         help_heading = "Discovery"
     )]
     pub cursor_key: Option<String>,

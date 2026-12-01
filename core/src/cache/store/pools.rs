@@ -21,6 +21,13 @@ impl super::SqliteStore {
         }
     }
 
+    /// Legacy compatibility read by synthetic pool address.
+    ///
+    /// Deliberately readiness- and orphan-agnostic: it returns the latest Master
+    /// row even when its probes were orphaned by a reorg or its admission is
+    /// suspended, because historical replay/backtest and validation must still
+    /// see the row. Current execution admission must be read from the Stage 4
+    /// status/probe APIs, never inferred from this value.
     pub fn get_discovered_pool(&self, address: &Address) -> anyhow::Result<Option<PoolInfo>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
@@ -34,6 +41,10 @@ impl super::SqliteStore {
         }
     }
 
+    /// Legacy compatibility listing of every Master row.
+    ///
+    /// Includes orphaned/suspended rows by design; use the Stage 4 scope APIs
+    /// when the caller needs `execution_ready` pools only.
     pub fn list_discovered_pools(&self) -> anyhow::Result<Vec<PoolInfo>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
@@ -119,6 +130,10 @@ impl super::SqliteStore {
     }
 
     /// Inclusive block span already covered by an on-chain discovery scan.
+    ///
+    /// Legacy, non-authoritative: Stage 3 `scan_window`/`scan_cursor` rows are
+    /// the source of truth for coverage and resumability. This watermark is
+    /// retained only for old databases and reporting.
     pub fn discovery_watermark(&self) -> anyhow::Result<Option<(u64, u64)>> {
         let conn = self.conn();
         let mut stmt = conn
@@ -134,7 +149,10 @@ impl super::SqliteStore {
         }
     }
 
-    /// Expand the stored discovery span to include `[from, to]`.
+    /// Expand the legacy discovery watermark to include `[from, to]`.
+    ///
+    /// Non-authoritative: never use this to decide whether a block range was
+    /// exhaustively scanned. Stage 3 `finalize_scan_window` owns that decision.
     pub fn note_discovery_scan(&self, from: u64, to: u64) -> anyhow::Result<()> {
         if from > to {
             return Ok(());
