@@ -22,9 +22,9 @@ use crate::pool::discovery::factory_enumeration::{
 use crate::pool::discovery::remote as remote_src;
 use crate::pool::discovery::source::DiscoveryAdapter;
 use crate::pool::discovery::{
-    fetch_validated_state, onchain_tvl_metric, quote_probes_from_state, validate_pool,
-    validation_scope, DiscoveredPool, DiscoveryConfig, DiscoveryRuntimeOpts, ObservedCapability,
-    ObservedMetric, ResolvedFactories,
+    fetch_validated_state, onchain_tvl_metric, probe_backed_capabilities, quote_probes_from_state,
+    validate_pool, validation_scope, DiscoveredPool, DiscoveryConfig, DiscoveryRuntimeOpts,
+    ObservedCapability, ObservedMetric, ResolvedFactories,
 };
 use crate::pool::identity::PoolKey;
 use crate::pool::state::{PoolInfo, PoolState};
@@ -1337,6 +1337,11 @@ async fn validate_discovered_universe(
     let mut verified = 0usize;
     let mut probes = Vec::new();
     let mut drained_keys = Vec::new();
+    let sample_amount = quote_probe_amounts
+        .iter()
+        .copied()
+        .find(|amount| *amount > 0)
+        .unwrap_or(1_000_000) as u128;
     let mut stream = futures::stream::iter(pools.iter())
         .map(|pool| {
             let rpc = rpc.clone();
@@ -1419,6 +1424,22 @@ async fn validate_discovered_universe(
                     None
                 };
                 let scope = validation_scope(pool.dex_type);
+                // Quote/replay capabilities are per-pool: only a state whose
+                // actual math produces a quote and a replayable post-swap state
+                // may claim them. A family whitelist alone is not evidence.
+                if let Some(state) = state.as_ref() {
+                    for capability in probe_backed_capabilities(state, sample_amount, block) {
+                        if let Some(existing) = outcome
+                            .capabilities
+                            .iter_mut()
+                            .find(|existing| existing.capability == capability.capability)
+                        {
+                            *existing = capability;
+                        } else {
+                            outcome.capabilities.push(capability);
+                        }
+                    }
+                }
                 let (execution_state, execution_reason) =
                     execution_capability(pool.dex_type, state.as_ref(), balancer_vault, routers);
                 outcome.capabilities.push(ObservedCapability {

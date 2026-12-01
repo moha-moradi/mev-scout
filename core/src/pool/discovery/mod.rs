@@ -1017,8 +1017,9 @@ mod v4;
 pub mod validation;
 
 pub use validation::{
-    fetch_validated_state, onchain_tvl_metric, quote_probe_from_state, quote_probes_from_state,
-    validate_pool, validation_scope, ObservedCapability, ObservedMetric, ValidationOutcome,
+    fetch_validated_state, onchain_tvl_metric, probe_backed_capabilities, quote_probe_from_state,
+    quote_probes_from_state, validate_pool, validation_scope, ObservedCapability, ObservedMetric,
+    ValidationOutcome,
 };
 
 pub use factories::{DiscoveryRuntimeOpts, ResolvedFactories};

@@ -25,7 +25,7 @@ use crate::pool::selectors::{
     GET_RESERVES, INF_CL_LIQUIDITY, INF_CL_SLOT0, LB_GET_ACTIVE_ID, PENDLE_READ_STATE, PENDLE_SY,
     TICK_SPACING, TOKEN0, TOKEN1, TRADER_JOE_TOKEN_X, TRADER_JOE_TOKEN_Y, V3_LIQUIDITY, V3_SLOT0,
 };
-use crate::pool::state::{PoolInfo, PoolManager, PoolState};
+use crate::pool::state::{apply_post_state, quote_swap_post, PoolInfo, PoolManager, PoolState};
 use crate::rpc::RpcClient;
 
 use super::DiscoveredPool;
@@ -164,16 +164,11 @@ fn state_capabilities(family: DexType, block: u64, ok: bool) -> Vec<ObservedCapa
     } else {
         CapabilityState::Unknown
     };
-    let quote = if ok && !matches!(family, DexType::Metric | DexType::Fluid | DexType::Unknown) {
-        CapabilityState::Verified
-    } else {
-        CapabilityState::Unknown
-    };
-    let replay = if ok && !matches!(family, DexType::Metric | DexType::Fluid | DexType::Unknown) {
-        CapabilityState::Verified
-    } else {
-        CapabilityState::Unsupported
-    };
+    // `state_init` is proven by the decoded on-chain read. `quote_math` and
+    // `swap_replay` are deliberately left Unknown here: they are upgraded only
+    // by `probe_backed_capabilities` when this pool's state actually produces a
+    // quote and a replayable post-swap state. A family-level whitelist is not
+    // evidence that a specific pool can quote or replay.
     vec![
         ObservedCapability {
             capability: "state_init",
@@ -185,17 +180,16 @@ fn state_capabilities(family: DexType, block: u64, ok: bool) -> Vec<ObservedCapa
         ObservedCapability {
             capability: "quote_math",
             scope,
-            state: quote,
+            state: CapabilityState::Unknown,
             block_number: Some(block),
-            reason: None,
+            reason: Some("pending per-pool exact-in quote probe".to_string()),
         },
         ObservedCapability {
             capability: "swap_replay",
             scope,
-            state: replay,
+            state: CapabilityState::Unknown,
             block_number: Some(block),
-            reason: (replay == CapabilityState::Unsupported)
-                .then(|| "family has no verified swap replay decoder".to_string()),
+            reason: Some("pending per-pool swap replay probe".to_string()),
         },
         ObservedCapability {
             capability: "execution",
@@ -534,7 +528,11 @@ async fn validate_balancer(
         return rejected(pool.dex_type, block, "Balancer token identity mismatch");
     }
     let Some(balances_offset) = usize_word(&tokens_result, 32) else {
-        return rejected(pool.dex_type, block, "Balancer balance offset decode failed");
+        return rejected(
+            pool.dex_type,
+            block,
+            "Balancer balance offset decode failed",
+        );
     };
     if balances_offset % 32 != 0 {
         return rejected(pool.dex_type, block, "Balancer balance offset is unaligned");
@@ -943,6 +941,88 @@ pub fn quote_probe_from_state(
     })
 }
 
+/// Upgrade `quote_math`/`swap_replay` from Unknown to Verified only when this
+/// pool's validated state demonstrably produces an exact-in quote and a
+/// replayable post-swap state. A successful state read on a whitelisted family
+/// is not sufficient evidence on its own.
+pub fn probe_backed_capabilities(
+    state: &PoolState,
+    amount_in: u128,
+    block: u64,
+) -> Vec<ObservedCapability> {
+    let info = state.info();
+    let scope = validation_scope(info.dex_type);
+    let amount = amount_in.max(1);
+    let quoted = [(info.token0, info.token1), (info.token1, info.token0)]
+        .into_iter()
+        .filter(|(token_in, token_out)| {
+            !token_in.is_zero() && !token_out.is_zero() && token_in != token_out
+        })
+        .any(|(token_in, token_out)| {
+            quote_exact_in(state, token_in, token_out, amount)
+                .map(|out| out > 0)
+                .unwrap_or(false)
+        });
+    let replayed = replay_roundtrip(state, amount);
+    vec![
+        ObservedCapability {
+            capability: "quote_math",
+            scope,
+            state: if quoted {
+                CapabilityState::Verified
+            } else {
+                CapabilityState::Unknown
+            },
+            block_number: Some(block),
+            reason: Some(if quoted {
+                format!("exact-in quote produced output for {amount} units")
+            } else {
+                format!("no exact-in quote produced from validated state for {amount} units")
+            }),
+        },
+        ObservedCapability {
+            capability: "swap_replay",
+            scope,
+            state: if replayed {
+                CapabilityState::Verified
+            } else {
+                CapabilityState::Unknown
+            },
+            block_number: Some(block),
+            reason: Some(if replayed {
+                format!("post-swap state applied and re-quoted for {amount} units")
+            } else {
+                format!("no replayable post-swap state for {amount} units")
+            }),
+        },
+    ]
+}
+
+fn replay_roundtrip(state: &PoolState, amount: u128) -> bool {
+    let info = state.info();
+    for (token_in, token_out) in [(info.token0, info.token1), (info.token1, info.token0)] {
+        if token_in.is_zero() || token_out.is_zero() || token_in == token_out {
+            continue;
+        }
+        let Some((amount_out, post)) = quote_swap_post(state, token_in, amount, token_out) else {
+            continue;
+        };
+        if amount_out == 0 {
+            continue;
+        }
+        let mut replay = state.clone();
+        apply_post_state(&mut replay, &post);
+        let reverse_amount = amount.min(amount_out).max(1);
+        if quote_exact_in(&replay, token_out, token_in, reverse_amount)
+            .map(|out| out > 0)
+            .unwrap_or(false)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -993,7 +1073,10 @@ mod tests {
                     "eth_call" => {
                         let data = call["params"][0]["input"].as_str().unwrap_or("");
                         if data.starts_with("0xf6c00927") {
-                            json!(format!("0x{}", alloy::primitives::hex::encode(&get_pool_result)))
+                            json!(format!(
+                                "0x{}",
+                                alloy::primitives::hex::encode(&get_pool_result)
+                            ))
                         } else if data.starts_with("0xf94d4668") {
                             json!(format!(
                                 "0x{}",
@@ -1028,6 +1111,265 @@ mod tests {
         )
         .with_factory(Some(address!("2222222222222222222222222222222222222222")))
         .with_pool_id(Some([0x5cu8; 32]))
+    }
+
+    /// Mock RPC that answers `eth_getCode` and routes `eth_call` by its
+    /// 4-byte selector. Missing selectors return `0x`, which lets tests
+    /// exercise malformed/empty response handling for any family.
+    async fn selector_mock_rpc(
+        responses: &[(Vec<u8>, Vec<u8>)],
+    ) -> (wiremock::MockServer, RpcClient) {
+        use serde_json::{json, Value};
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let responses: std::sync::Arc<Vec<(Vec<u8>, Vec<u8>)>> =
+            std::sync::Arc::new(responses.to_vec());
+        let server = MockServer::start().await;
+        let routes = responses.clone();
+        Mock::given(method("POST"))
+            .respond_with(move |request: &wiremock::Request| {
+                let call: Value = serde_json::from_slice(&request.body).unwrap();
+                let id = call["id"].clone();
+                let result = match call["method"].as_str().unwrap_or("") {
+                    "eth_getCode" => json!("0x6080604052"),
+                    "eth_call" => {
+                        let input = call["params"][0]["input"].as_str().unwrap_or("");
+                        let input = input.strip_prefix("0x").unwrap_or(input);
+                        let bytes = alloy::primitives::hex::decode(input).unwrap_or_default();
+                        let matched = routes
+                            .iter()
+                            .find(|(selector, _)| bytes.starts_with(selector));
+                        match matched {
+                            Some((_, data)) => {
+                                json!(format!("0x{}", alloy::primitives::hex::encode(data)))
+                            }
+                            None => json!("0x"),
+                        }
+                    }
+                    _ => json!("0x"),
+                };
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": result,
+                }))
+            })
+            .mount(&server)
+            .await;
+        let rpc = RpcClient::from_urls(&[&server.uri()], 43114).unwrap();
+        (server, rpc)
+    }
+
+    fn singleton_pool(dex_type: DexType) -> DiscoveredPool {
+        DiscoveredPool::new(
+            address!("1111111111111111111111111111111111111111"),
+            address!("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+            address!("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+            0,
+            dex_type,
+            100,
+        )
+        .with_factory(Some(address!("2222222222222222222222222222222222222222")))
+        .with_pool_id(Some([0x5cu8; 32]))
+    }
+
+    fn word(value: u128) -> Vec<u8> {
+        let mut data = vec![0u8; 32];
+        data[16..].copy_from_slice(&value.to_be_bytes());
+        data
+    }
+
+    #[tokio::test]
+    async fn singleton_validation_reads_manager_with_full_pool_id() {
+        let pool = singleton_pool(DexType::UniswapV4);
+        let (server, rpc) = selector_mock_rpc(&[
+            (INF_CL_SLOT0.to_vec(), word(1)),
+            (INF_CL_LIQUIDITY.to_vec(), word(9)),
+        ])
+        .await;
+        let outcome = validate_pool(&rpc, &pool, 500, None).await;
+        assert_eq!(
+            outcome.state,
+            ValidationState::Verified,
+            "reason: {:?}",
+            outcome.reason
+        );
+        assert_eq!(
+            outcome
+                .metrics
+                .iter()
+                .find(|m| m.metric == "liquidity")
+                .and_then(|m| m.value),
+            Some(9.0)
+        );
+
+        // Both manager calls must carry the full 32-byte PoolId, not a
+        // synthetic address.
+        let expected = format!(
+            "0x{}{}",
+            alloy::primitives::hex::encode(INF_CL_SLOT0.to_vec()),
+            alloy::primitives::hex::encode([0x5cu8; 32])
+        );
+        let requests = server.received_requests().await.unwrap_or_default();
+        assert!(requests
+            .iter()
+            .any(|request| { String::from_utf8_lossy(&request.body).contains(&expected) }));
+    }
+
+    #[tokio::test]
+    async fn infinity_validation_fails_closed_on_malformed_manager_response() {
+        // Missing slot0/liquidity data decodes to no words.
+        let (_server, rpc) = selector_mock_rpc(&[]).await;
+        let outcome =
+            validate_pool(&rpc, &singleton_pool(DexType::PancakeInfinity), 500, None).await;
+        assert_eq!(outcome.state, ValidationState::Rejected);
+        assert!(outcome.reason.as_deref().unwrap().contains("slot0 decode"));
+
+        // Slot0 decodes but liquidity is empty.
+        let (_server, rpc) = selector_mock_rpc(&[(INF_CL_SLOT0.to_vec(), word(1))]).await;
+        let outcome = validate_pool(&rpc, &singleton_pool(DexType::UniswapV4), 500, None).await;
+        assert_eq!(outcome.state, ValidationState::Rejected);
+        assert!(outcome
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("liquidity decode"));
+    }
+
+    #[tokio::test]
+    async fn curve_validation_fails_closed_on_malformed_or_mismatched_coins() {
+        let pool = DiscoveredPool::new(
+            address!("1111111111111111111111111111111111111111"),
+            address!("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+            address!("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+            4,
+            DexType::Curve,
+            100,
+        );
+
+        // Empty coin responses.
+        let (_server, rpc) = selector_mock_rpc(&[]).await;
+        let outcome = validate_pool(&rpc, &pool, 500, None).await;
+        assert_eq!(outcome.state, ValidationState::Rejected);
+        assert!(outcome.reason.as_deref().unwrap().contains("coin0 decode"));
+
+        // Wrong coin address.
+        let (_server, rpc) = selector_mock_rpc(&[
+            (
+                CURVE_COINS_U256.to_vec(),
+                word_address(address!("9999999999999999999999999999999999999999")).to_vec(),
+            ),
+            (CURVE_BALANCES_U256.to_vec(), word(1)),
+        ])
+        .await;
+        let outcome = validate_pool(&rpc, &pool, 500, None).await;
+        assert_eq!(outcome.state, ValidationState::Rejected);
+        assert!(
+            outcome
+                .reason
+                .as_deref()
+                .unwrap()
+                .contains("token identity mismatch"),
+            "reason: {:?}",
+            outcome.reason
+        );
+
+        // Coins decode but balances are empty.
+        let (_server, rpc) = selector_mock_rpc(&[(
+            CURVE_COINS_U256.to_vec(),
+            word_address(pool.token0).to_vec(),
+        )])
+        .await;
+        let outcome = validate_pool(&rpc, &pool, 500, None).await;
+        assert_eq!(outcome.state, ValidationState::Rejected);
+        assert!(outcome
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("balance0 decode"));
+    }
+
+    #[tokio::test]
+    async fn lb_validation_fails_closed_on_malformed_state() {
+        let pool = DiscoveredPool::new(
+            address!("1111111111111111111111111111111111111111"),
+            address!("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+            address!("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+            20,
+            DexType::TraderJoeLB,
+            100,
+        );
+
+        // TokenX decodes but the active bin is missing.
+        let (_server, rpc) = selector_mock_rpc(&[
+            (
+                TRADER_JOE_TOKEN_X.to_vec(),
+                word_address(pool.token0).to_vec(),
+            ),
+            (
+                TRADER_JOE_TOKEN_Y.to_vec(),
+                word_address(pool.token1).to_vec(),
+            ),
+        ])
+        .await;
+        let outcome = validate_pool(&rpc, &pool, 500, None).await;
+        assert_eq!(outcome.state, ValidationState::Rejected);
+        assert!(outcome
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("active id decode"));
+
+        // TokenX response is empty.
+        let (_server, rpc) = selector_mock_rpc(&[(
+            TRADER_JOE_TOKEN_Y.to_vec(),
+            word_address(pool.token1).to_vec(),
+        )])
+        .await;
+        let outcome = validate_pool(&rpc, &pool, 500, None).await;
+        assert_eq!(outcome.state, ValidationState::Rejected);
+        assert!(outcome.reason.as_deref().unwrap().contains("tokenX decode"));
+    }
+
+    #[tokio::test]
+    async fn pendle_validation_fails_closed_on_malformed_state() {
+        let pt = address!("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let sy = address!("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+        let pool = DiscoveredPool::new(
+            address!("1111111111111111111111111111111111111111"),
+            pt,
+            sy,
+            10,
+            DexType::Pendle,
+            100,
+        );
+
+        // Correct SY but empty readState.
+        let (_server, rpc) =
+            selector_mock_rpc(&[(PENDLE_SY.to_vec(), word_address(sy).to_vec())]).await;
+        let outcome = validate_pool(&rpc, &pool, 500, None).await;
+        assert_eq!(outcome.state, ValidationState::Rejected);
+        assert!(outcome
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("readState returned no data"));
+
+        // SY points at a different token.
+        let wrong = address!("9999999999999999999999999999999999999999");
+        let (_server, rpc) = selector_mock_rpc(&[
+            (PENDLE_SY.to_vec(), word_address(wrong).to_vec()),
+            (PENDLE_READ_STATE.to_vec(), word(1)),
+        ])
+        .await;
+        let outcome = validate_pool(&rpc, &pool, 500, None).await;
+        assert_eq!(outcome.state, ValidationState::Rejected);
+        assert!(outcome
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("SY token identity mismatch"));
     }
 
     #[tokio::test]
@@ -1083,7 +1425,11 @@ mod tests {
         let (_server, rpc) = balancer_mock_rpc(pool.address, response).await;
         let outcome = validate_pool(&rpc, &pool, 500, None).await;
         assert_eq!(outcome.state, ValidationState::Rejected);
-        assert!(outcome.reason.as_deref().unwrap().contains("balance1 decode"));
+        assert!(outcome
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("balance1 decode"));
 
         // Balance count does not match token count.
         let response = encode_get_pool_tokens(&[pool.token0, pool.token1], &[1_000]);
@@ -1310,29 +1656,66 @@ mod tests {
     }
 
     #[test]
-    fn replay_capability_is_family_scoped() {
-        let v2 = state_capabilities(DexType::UniswapV2, 500, true);
-        assert_eq!(
-            v2.iter()
-                .find(|cap| cap.capability == "swap_replay")
-                .unwrap()
-                .state,
-            CapabilityState::Verified
+    fn capabilities_are_probe_backed_not_family_whitelisted() {
+        // A successful state read alone no longer claims quote/replay support.
+        for family in [DexType::UniswapV2, DexType::UniswapV4, DexType::Curve] {
+            let caps = state_capabilities(family, 500, true);
+            for capability in ["quote_math", "swap_replay"] {
+                assert_eq!(
+                    caps.iter()
+                        .find(|cap| cap.capability == capability)
+                        .unwrap()
+                        .state,
+                    CapabilityState::Unknown,
+                    "{capability} must wait for a per-pool probe"
+                );
+            }
+        }
+
+        // A pool whose validated state produces a quote and a replay round-trip
+        // upgrades both capabilities.
+        let pool = DiscoveredPool::new(
+            address!("1111111111111111111111111111111111111111"),
+            address!("2222222222222222222222222222222222222222"),
+            address!("3333333333333333333333333333333333333333"),
+            3000,
+            DexType::UniswapV2,
+            100,
         );
-        let v4 = state_capabilities(DexType::UniswapV4, 500, true);
-        assert_eq!(
-            v4.iter()
-                .find(|cap| cap.capability == "swap_replay")
-                .unwrap()
-                .state,
-            CapabilityState::Verified
-        );
-        assert_eq!(
-            v4.iter()
-                .find(|cap| cap.capability == "quote_math")
-                .unwrap()
-                .state,
-            CapabilityState::Verified
-        );
+        let info: PoolInfo = pool.into();
+        let live = PoolState::UniswapV2(UniswapV2PoolState {
+            info: info.clone(),
+            reserve0: 1_000_000_000_000,
+            reserve1: 2_000_000_000_000,
+        });
+        let caps = probe_backed_capabilities(&live, 1_000_000, 500);
+        for capability in ["quote_math", "swap_replay"] {
+            assert_eq!(
+                caps.iter()
+                    .find(|cap| cap.capability == capability)
+                    .unwrap()
+                    .state,
+                CapabilityState::Verified,
+                "{capability} should be verified by the live state"
+            );
+        }
+
+        // Zero reserves produce no quote and no replayable state.
+        let drained = PoolState::UniswapV2(UniswapV2PoolState {
+            info,
+            reserve0: 0,
+            reserve1: 0,
+        });
+        let caps = probe_backed_capabilities(&drained, 1_000_000, 500);
+        for capability in ["quote_math", "swap_replay"] {
+            assert_eq!(
+                caps.iter()
+                    .find(|cap| cap.capability == capability)
+                    .unwrap()
+                    .state,
+                CapabilityState::Unknown,
+                "{capability} must not be verified for a drained pool"
+            );
+        }
     }
 }
