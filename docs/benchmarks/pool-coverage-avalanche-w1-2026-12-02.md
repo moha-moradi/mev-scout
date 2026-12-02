@@ -88,6 +88,10 @@ A meaningful Benchmark A needs one of:
 3. the separately approved historical backfill that gives the inventory
    history before the reference snapshot.
 
+A window-scoped follow-up using option 2 is recorded in
+`docs/benchmarks/pool-coverage-avalanche-creation-windows-2026-12-02.md`
+(LFJ/Sushi/Pangolin creation windows; 6/6 recall, still not full-universe).
+
 ## Reproduction
 
 ```powershell
