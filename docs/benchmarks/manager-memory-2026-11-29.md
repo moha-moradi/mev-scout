@@ -1,5 +1,9 @@
 # Manager memory benchmark — 2026-11-29
 
+> **Release follow-up:** `docs/benchmarks/manager-memory-release-2026-12-01.md`
+> records the same 20k-pool scenario on a release build with RSS/peak fields.
+> The debug-only caveat below still applies to this file.
+
 ## Command
 
 ```bash
