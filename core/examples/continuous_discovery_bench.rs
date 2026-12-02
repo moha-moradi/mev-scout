@@ -167,8 +167,14 @@ async fn run(args: Args) -> Result<()> {
             });
         }
         let mut tick_config = config.clone();
-        tick_config.from_block = Some(from);
-        tick_config.to_block = Some(head);
+        if from == head {
+            // A single-block tick is a valid range; use the Single mode so the
+            // config validator does not reject `to == from`.
+            tick_config.block = Some(head);
+        } else {
+            tick_config.from_block = Some(from);
+            tick_config.to_block = Some(head);
+        }
         let mut opts = DiscoverOpts::from_config(&tick_config);
         opts.incremental = true;
         opts.continuous = false;
