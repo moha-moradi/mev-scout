@@ -25,3 +25,4 @@ mev-scout.hunt-*.toml
 
 
 bench/cache/
+__pycache__/

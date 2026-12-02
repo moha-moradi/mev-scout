@@ -23,8 +23,7 @@ pub enum EnumerationSupport {
     /// requires an external token/fee candidate list, so it is not exhaustive.
     PairLookup,
     /// Registry listing such as `pool_count()` + `pool_list(uint256)`.
-    /// Declared for protocols whose ABI exposes a registry, but no production
-    /// adapter implements this primitive yet; such rows must stay non-exhaustive.
+    /// Curve NG exposes this instead of a pool-address-bearing creation event.
     RegistryList,
     /// No exhaustive on-chain enumeration (singleton or event-only pools).
     Unsupported,
@@ -70,10 +69,9 @@ pub const SUPPORT_MATRIX: &[FactoryEnumerationSupport] = &[
     FactoryEnumerationSupport {
         protocol: "curve_ng",
         support: EnumerationSupport::RegistryList,
-        // Registry listing is declared by Curve NG, but only pair-array
-        // enumeration is implemented in production. Claiming exhaustive here
-        // would let an empty registry look like full chain coverage.
-        exhaustive: false,
+        // Implemented: `pool_count()` + `pool_list(uint256)` at the snapshot
+        // block. Curve NG creation events do not carry the new pool address.
+        exhaustive: true,
     },
     FactoryEnumerationSupport {
         protocol: "balancer_v2",
@@ -157,6 +155,32 @@ pub async fn pair_at(
     decode_address(&data, 0)
 }
 
+/// `pool_count()` for registry-list factories (Curve NG).
+pub async fn registry_count(rpc: &RpcClient, factory: Address, block: u64) -> anyhow::Result<u64> {
+    let data = rpc
+        .call(
+            factory,
+            Bytes::from(selector(b"pool_count()").to_vec()),
+            block,
+        )
+        .await?;
+    let count = decode_u256(&data, 0)?;
+    Ok(count.try_into().unwrap_or(u64::MAX))
+}
+
+/// `pool_list(uint256)` for registry-list factories (Curve NG).
+pub async fn registry_at(
+    rpc: &RpcClient,
+    factory: Address,
+    index: u64,
+    block: u64,
+) -> anyhow::Result<Address> {
+    let mut call_data = selector(b"pool_list(uint256)").to_vec();
+    call_data.extend_from_slice(&U256::from(index).to_be_bytes::<32>());
+    let data = rpc.call(factory, Bytes::from(call_data), block).await?;
+    decode_address(&data, 0)
+}
+
 /// Enumerate pair-array factories with a hard budget. Returns fewer than
 /// `pair_count` when `max_pairs` is smaller; callers must mark such windows
 /// `bounded`, never `exhaustive`.
@@ -175,6 +199,25 @@ pub async fn enumerate_pair_array(
         pairs.push(pair_at(rpc, factory, index as u64, block).await?);
     }
     Ok((pairs, truncated))
+}
+
+/// Enumerate registry-list factories (`pool_count()` + `pool_list(uint256)`)
+/// with the same hard budget semantics as pair arrays.
+pub async fn enumerate_registry_list(
+    rpc: &RpcClient,
+    factory: Address,
+    block: u64,
+    max_pools: usize,
+) -> anyhow::Result<(Vec<Address>, bool)> {
+    let declared = registry_count(rpc, factory, block).await?;
+    let declared_usize = usize::try_from(declared).unwrap_or(usize::MAX);
+    let budgeted = declared_usize.min(max_pools);
+    let truncated = budgeted < declared_usize;
+    let mut pools = Vec::with_capacity(budgeted);
+    for index in 0..budgeted {
+        pools.push(registry_at(rpc, factory, index as u64, block).await?);
+    }
+    Ok((pools, truncated))
 }
 
 /// `getPool(address,address,uint24)` for deterministic CL factories.
@@ -229,14 +272,19 @@ fn dex_type_for(protocol: &str) -> DexType {
 }
 
 /// Map resolved factory lists to only the protocols that have a usable
-/// on-chain pair-array enumeration method. Lookup-only, registry-only and
-/// unsupported families are deliberately absent instead of producing an empty
-/// success that could be mistaken for coverage.
+/// exhaustive on-chain enumeration method (pair array or registry list).
+/// Lookup-only and unsupported families are deliberately absent instead of
+/// producing an empty success that could be mistaken for coverage.
 pub fn enumeration_calls(factories: &ResolvedFactories) -> Vec<FactoryEnumerationCall> {
     let mut calls = Vec::new();
     let mut push = |protocol: &'static str, addresses: &[Address]| {
         let support = support_for(protocol);
-        if support.support == EnumerationSupport::PairArray && support.exhaustive {
+        if support.exhaustive
+            && matches!(
+                support.support,
+                EnumerationSupport::PairArray | EnumerationSupport::RegistryList
+            )
+        {
             for &factory in addresses {
                 calls.push(FactoryEnumerationCall {
                     factory,
@@ -249,6 +297,7 @@ pub fn enumeration_calls(factories: &ResolvedFactories) -> Vec<FactoryEnumeratio
     push("uniswap_v2", &factories.v2_factories);
     push("solidly", &factories.solidly_factories);
     push("camelot_v2", &factories.camelot_factories);
+    push("curve_ng", &factories.curve_factories);
     calls
 }
 
@@ -270,31 +319,40 @@ pub async fn enumerate_factories(
     if calls.is_empty() {
         result.add_error(SourceError::new(
             FailureKind::BadSchema,
-            "no configured factory supports exhaustive pair-array enumeration",
+            "no configured factory supports exhaustive on-chain enumeration",
         ));
         return result.with_coverage(Coverage::Unknown);
     }
 
     for call in calls {
-        if call.support.support != EnumerationSupport::PairArray || !call.support.exhaustive {
-            result.add_error(SourceError::new(
-                FailureKind::BadSchema,
-                format!(
-                    "{} declares {:?}; no pair-array enumeration is available",
-                    call.protocol, call.support.support
-                ),
-            ));
-            failures += 1;
-            continue;
-        }
-        match enumerate_pair_array(rpc, call.factory, block, budget.max_pairs_per_factory).await {
-            Ok((pairs, was_truncated)) => {
-                requests += 1 + pairs.len() as u64;
+        let enumerated = match call.support.support {
+            EnumerationSupport::PairArray if call.support.exhaustive => {
+                enumerate_pair_array(rpc, call.factory, block, budget.max_pairs_per_factory).await
+            }
+            EnumerationSupport::RegistryList if call.support.exhaustive => {
+                enumerate_registry_list(rpc, call.factory, block, budget.max_pairs_per_factory)
+                    .await
+            }
+            _ => {
+                result.add_error(SourceError::new(
+                    FailureKind::BadSchema,
+                    format!(
+                        "{} declares {:?}; no exhaustive enumeration is available",
+                        call.protocol, call.support.support
+                    ),
+                ));
+                failures += 1;
+                continue;
+            }
+        };
+        match enumerated {
+            Ok((pools, was_truncated)) => {
+                requests += 1 + pools.len() as u64;
                 truncated |= was_truncated;
-                for pair in pairs {
+                for pool in pools {
                     result.values.push(
                         DiscoveredPool::new(
-                            pair,
+                            pool,
                             Address::ZERO,
                             Address::ZERO,
                             0,
@@ -346,28 +404,31 @@ mod tests {
         let curve = support_for("curve_ng");
         assert_eq!(curve.support, EnumerationSupport::RegistryList);
         assert!(
-            !curve.exhaustive,
-            "unimplemented registry listing must not claim exhaustive coverage"
+            curve.exhaustive,
+            "implemented registry listing may claim exhaustive snapshot coverage"
         );
     }
 
     #[test]
-    fn enumeration_calls_include_only_pair_array_factories() {
+    fn enumeration_calls_include_implemented_pair_array_and_registry_factories() {
         let v2 = Address::repeat_byte(0x11);
         let solidly = Address::repeat_byte(0x22);
         let v3 = Address::repeat_byte(0x33);
+        let curve = Address::repeat_byte(0x44);
         let factories = ResolvedFactories {
             v2_factories: vec![v2],
             solidly_factories: vec![solidly],
             v3_factories: vec![v3],
+            curve_factories: vec![curve],
             ..ResolvedFactories::default()
         };
         let calls = enumeration_calls(&factories);
-        assert_eq!(calls.len(), 2);
+        assert_eq!(calls.len(), 3);
+        assert!(calls.iter().all(|c| c.support.exhaustive));
+        assert!(calls.iter().all(|c| c.factory != v3));
         assert!(calls
             .iter()
-            .all(|c| c.support.support == EnumerationSupport::PairArray));
-        assert!(calls.iter().all(|c| c.factory != v3));
+            .any(|c| c.factory == curve && c.protocol == "curve_ng"));
         assert_eq!(dex_type_for("camelot_v2"), DexType::Camelot);
     }
 
@@ -443,6 +504,87 @@ mod tests {
         .await;
         assert_eq!(complete.coverage, Coverage::Exhaustive);
         assert_eq!(complete.values.len(), 3);
+        assert!(complete.errors.is_empty());
+    }
+
+    #[tokio::test]
+    async fn registry_list_enumeration_is_budgeted_and_snapshot_complete() {
+        use serde_json::Value;
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(move |request: &wiremock::Request| {
+                let call: Value = serde_json::from_slice(&request.body).unwrap();
+                let id = call["id"].clone();
+                let method = call["method"].as_str().unwrap_or_default();
+                let result = if method == "eth_call" {
+                    let data = call["params"][0]["data"]
+                        .as_str()
+                        .or_else(|| call["params"][0]["input"].as_str())
+                        .unwrap_or_default();
+                    if data.starts_with("0x956aae3a") {
+                        // pool_count() == 2
+                        serde_json::json!(format!("0x{:064x}", 2))
+                    } else {
+                        // pool_list(uint256) -> 0x11 or 0x22 by index.
+                        let index = u64::from_str_radix(
+                            data.trim_start_matches("0x").get(8..).unwrap(),
+                            16,
+                        )
+                        .unwrap_or(0);
+                        let byte = if index == 0 { 0x11 } else { 0x22 };
+                        let address = hex::encode(Address::repeat_byte(byte).as_slice());
+                        serde_json::json!(format!("0x{}{}", "0".repeat(24), address))
+                    }
+                } else if method == "eth_chainId" {
+                    serde_json::json!("0xa86a")
+                } else {
+                    serde_json::json!("0x100")
+                };
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": result,
+                }))
+            })
+            .mount(&server)
+            .await;
+
+        let uri = server.uri();
+        let rpc = crate::rpc::RpcClient::from_urls(&[uri.as_str()], 43114).unwrap();
+        rpc.with_provider_archive(&[true]).await;
+        let calls = vec![FactoryEnumerationCall {
+            factory: Address::repeat_byte(0x44),
+            protocol: "curve_ng",
+            support: support_for("curve_ng"),
+        }];
+
+        let bounded = enumerate_factories(
+            &rpc,
+            &calls,
+            100,
+            EnumerationBudget {
+                max_pairs_per_factory: 1,
+            },
+        )
+        .await;
+        assert_eq!(bounded.coverage, Coverage::Bounded, "{:?}", bounded.errors);
+        assert_eq!(bounded.values.len(), 1);
+        assert_eq!(bounded.values[0].dex_type, DexType::Curve);
+
+        let complete = enumerate_factories(
+            &rpc,
+            &calls,
+            100,
+            EnumerationBudget {
+                max_pairs_per_factory: 2,
+            },
+        )
+        .await;
+        assert_eq!(complete.coverage, Coverage::Exhaustive);
+        assert_eq!(complete.values.len(), 2);
         assert!(complete.errors.is_empty());
     }
 
