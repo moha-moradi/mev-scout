@@ -380,27 +380,37 @@ async fn run(args: Args) -> Result<()> {
         for chunk in numbers.chunks(args.batch) {
             let from = chunk[0];
             let to = *chunk.last().unwrap();
-            let filter = Filter::new()
-                .address(factory_addresses.clone())
-                .from_block(from)
-                .to_block(to);
-            match rpc.get_logs(&filter).await {
-                Ok(logs) => {
-                    result.blocks += chunk.len();
-                    for log in logs {
-                        absorb(
-                            &log,
-                            &discovery,
-                            chain.chain_id(),
-                            &mut pools,
-                            &mut result.matched_creation_logs,
-                        );
+            // PublicNode rejects `eth_getLogs` filters with more than 10
+            // addresses (`-32602`). Chunk the factory set so a provider cap
+            // does not masquerade as a failed window or provider cooldown.
+            let mut window_failed = false;
+            for addresses in factory_addresses.chunks(10) {
+                let filter = Filter::new()
+                    .address(addresses.to_vec())
+                    .from_block(from)
+                    .to_block(to);
+                match rpc.get_logs(&filter).await {
+                    Ok(logs) => {
+                        for log in logs {
+                            absorb(
+                                &log,
+                                &discovery,
+                                chain.chain_id(),
+                                &mut pools,
+                                &mut result.matched_creation_logs,
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        window_failed = true;
+                        result.caveat = format!("failed window {from}-{to}: {error:#}");
                     }
                 }
-                Err(error) => {
-                    result.failed_windows += 1;
-                    result.caveat = format!("failed window {from}-{to}: {error:#}");
-                }
+            }
+            if window_failed {
+                result.failed_windows += 1;
+            } else {
+                result.blocks += chunk.len();
             }
         }
         result.canonical_pools = pools.len();

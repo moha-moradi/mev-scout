@@ -1,0 +1,307 @@
+{
+  "chain_id": 56,
+  "inventory_pools": 6,
+  "quoteable_pools": 0,
+  "simulation_ready_pools": 0,
+  "execution_ready_pools": 0,
+  "references": [
+    {
+      "path": "bench\\reference\\curve-bsc-main-2026-11-29.json",
+      "tier": "B",
+      "completeness": "official_registry_subset",
+      "families": {},
+      "incremental_yield": 0,
+      "coverage": {
+        "reference_pools": 0,
+        "matched": 0,
+        "missing": 0,
+        "additional": 6,
+        "pool_recall": 0.0,
+        "tvl_weighted_coverage": null,
+        "quoteable_coverage": 0.0,
+        "simulation_ready_coverage": 0.0,
+        "execution_ready_coverage": 0.0
+      }
+    },
+    {
+      "path": "bench\\reference\\curve-bsc-crypto-2026-11-29.json",
+      "tier": "B",
+      "completeness": "official_registry_subset",
+      "families": {},
+      "incremental_yield": 0,
+      "coverage": {
+        "reference_pools": 0,
+        "matched": 0,
+        "missing": 0,
+        "additional": 6,
+        "pool_recall": 0.0,
+        "tvl_weighted_coverage": null,
+        "quoteable_coverage": 0.0,
+        "simulation_ready_coverage": 0.0,
+        "execution_ready_coverage": 0.0
+      }
+    },
+    {
+      "path": "bench\\reference\\pancakeswap-bsc-v2-2026-12-01.json",
+      "tier": "B",
+      "completeness": "official_ranked_subset",
+      "families": {
+        "pancakeswap": 50
+      },
+      "incremental_yield": 50,
+      "coverage": {
+        "reference_pools": 50,
+        "matched": 0,
+        "missing": 50,
+        "additional": 6,
+        "pool_recall": 0.0,
+        "tvl_weighted_coverage": -0.0,
+        "quoteable_coverage": 0.0,
+        "simulation_ready_coverage": 0.0,
+        "execution_ready_coverage": 0.0
+      }
+    },
+    {
+      "path": "bench\\reference\\pancakeswap-bsc-v3-2026-12-01.json",
+      "tier": "B",
+      "completeness": "official_ranked_subset",
+      "families": {
+        "pancakeswap": 50
+      },
+      "incremental_yield": 50,
+      "coverage": {
+        "reference_pools": 50,
+        "matched": 0,
+        "missing": 50,
+        "additional": 6,
+        "pool_recall": 0.0,
+        "tvl_weighted_coverage": -0.0,
+        "quoteable_coverage": 0.0,
+        "simulation_ready_coverage": 0.0,
+        "execution_ready_coverage": 0.0
+      }
+    },
+    {
+      "path": "bench\\reference\\pancakeswap-bsc-stable-2026-12-01.json",
+      "tier": "B",
+      "completeness": "official_ranked_subset",
+      "families": {
+        "pancakeswap": 11
+      },
+      "incremental_yield": 11,
+      "coverage": {
+        "reference_pools": 11,
+        "matched": 0,
+        "missing": 11,
+        "additional": 6,
+        "pool_recall": 0.0,
+        "tvl_weighted_coverage": -0.0,
+        "quoteable_coverage": 0.0,
+        "simulation_ready_coverage": 0.0,
+        "execution_ready_coverage": 0.0
+      }
+    },
+    {
+      "path": "bench\\reference\\pancakeswap-bsc-infinityBin-2026-12-01.json",
+      "tier": "B",
+      "completeness": "official_ranked_subset",
+      "families": {
+        "pancakeswap": 50
+      },
+      "incremental_yield": 50,
+      "coverage": {
+        "reference_pools": 50,
+        "matched": 0,
+        "missing": 50,
+        "additional": 6,
+        "pool_recall": 0.0,
+        "tvl_weighted_coverage": -0.0,
+        "quoteable_coverage": 0.0,
+        "simulation_ready_coverage": 0.0,
+        "execution_ready_coverage": 0.0
+      }
+    },
+    {
+      "path": "bench\\reference\\pancakeswap-bsc-infinityCl-2026-12-01.json",
+      "tier": "B",
+      "completeness": "official_ranked_subset",
+      "families": {
+        "pancakeswap": 50
+      },
+      "incremental_yield": 50,
+      "coverage": {
+        "reference_pools": 50,
+        "matched": 0,
+        "missing": 50,
+        "additional": 6,
+        "pool_recall": 0.0,
+        "tvl_weighted_coverage": -0.0,
+        "quoteable_coverage": 0.0,
+        "simulation_ready_coverage": 0.0,
+        "execution_ready_coverage": 0.0
+      }
+    },
+    {
+      "path": "bench\\reference\\pancakeswap-bsc-infinityStable-2026-12-01.json",
+      "tier": "B",
+      "completeness": "official_ranked_subset",
+      "families": {
+        "pancakeswap": 50
+      },
+      "incremental_yield": 50,
+      "coverage": {
+        "reference_pools": 50,
+        "matched": 0,
+        "missing": 50,
+        "additional": 6,
+        "pool_recall": 0.0,
+        "tvl_weighted_coverage": -0.0,
+        "quoteable_coverage": 0.0,
+        "simulation_ready_coverage": 0.0,
+        "execution_ready_coverage": 0.0
+      }
+    }
+  ],
+  "overlap": [
+    {
+      "left": "bench\\reference\\curve-bsc-main-2026-11-29.json",
+      "right": "bench\\reference\\curve-bsc-crypto-2026-11-29.json",
+      "jaccard": 1.0
+    },
+    {
+      "left": "bench\\reference\\curve-bsc-main-2026-11-29.json",
+      "right": "bench\\reference\\pancakeswap-bsc-v2-2026-12-01.json",
+      "jaccard": 0.0
+    },
+    {
+      "left": "bench\\reference\\curve-bsc-main-2026-11-29.json",
+      "right": "bench\\reference\\pancakeswap-bsc-v3-2026-12-01.json",
+      "jaccard": 0.0
+    },
+    {
+      "left": "bench\\reference\\curve-bsc-main-2026-11-29.json",
+      "right": "bench\\reference\\pancakeswap-bsc-stable-2026-12-01.json",
+      "jaccard": 0.0
+    },
+    {
+      "left": "bench\\reference\\curve-bsc-main-2026-11-29.json",
+      "right": "bench\\reference\\pancakeswap-bsc-infinityBin-2026-12-01.json",
+      "jaccard": 0.0
+    },
+    {
+      "left": "bench\\reference\\curve-bsc-main-2026-11-29.json",
+      "right": "bench\\reference\\pancakeswap-bsc-infinityCl-2026-12-01.json",
+      "jaccard": 0.0
+    },
+    {
+      "left": "bench\\reference\\curve-bsc-main-2026-11-29.json",
+      "right": "bench\\reference\\pancakeswap-bsc-infinityStable-2026-12-01.json",
+      "jaccard": 0.0
+    },
+    {
+      "left": "bench\\reference\\curve-bsc-crypto-2026-11-29.json",
+      "right": "bench\\reference\\pancakeswap-bsc-v2-2026-12-01.json",
+      "jaccard": 0.0
+    },
+    {
+      "left": "bench\\reference\\curve-bsc-crypto-2026-11-29.json",
+      "right": "bench\\reference\\pancakeswap-bsc-v3-2026-12-01.json",
+      "jaccard": 0.0
+    },
+    {
+      "left": "bench\\reference\\curve-bsc-crypto-2026-11-29.json",
+      "right": "bench\\reference\\pancakeswap-bsc-stable-2026-12-01.json",
+      "jaccard": 0.0
+    },
+    {
+      "left": "bench\\reference\\curve-bsc-crypto-2026-11-29.json",
+      "right": "bench\\reference\\pancakeswap-bsc-infinityBin-2026-12-01.json",
+      "jaccard": 0.0
+    },
+    {
+      "left": "bench\\reference\\curve-bsc-crypto-2026-11-29.json",
+      "right": "bench\\reference\\pancakeswap-bsc-infinityCl-2026-12-01.json",
+      "jaccard": 0.0
+    },
+    {
+      "left": "bench\\reference\\curve-bsc-crypto-2026-11-29.json",
+      "right": "bench\\reference\\pancakeswap-bsc-infinityStable-2026-12-01.json",
+      "jaccard": 0.0
+    },
+    {
+      "left": "bench\\reference\\pancakeswap-bsc-v2-2026-12-01.json",
+      "right": "bench\\reference\\pancakeswap-bsc-v3-2026-12-01.json",
+      "jaccard": 0.0
+    },
+    {
+      "left": "bench\\reference\\pancakeswap-bsc-v2-2026-12-01.json",
+      "right": "bench\\reference\\pancakeswap-bsc-stable-2026-12-01.json",
+      "jaccard": 0.0
+    },
+    {
+      "left": "bench\\reference\\pancakeswap-bsc-v2-2026-12-01.json",
+      "right": "bench\\reference\\pancakeswap-bsc-infinityBin-2026-12-01.json",
+      "jaccard": 0.0
+    },
+    {
+      "left": "bench\\reference\\pancakeswap-bsc-v2-2026-12-01.json",
+      "right": "bench\\reference\\pancakeswap-bsc-infinityCl-2026-12-01.json",
+      "jaccard": 0.0
+    },
+    {
+      "left": "bench\\reference\\pancakeswap-bsc-v2-2026-12-01.json",
+      "right": "bench\\reference\\pancakeswap-bsc-infinityStable-2026-12-01.json",
+      "jaccard": 0.0
+    },
+    {
+      "left": "bench\\reference\\pancakeswap-bsc-v3-2026-12-01.json",
+      "right": "bench\\reference\\pancakeswap-bsc-stable-2026-12-01.json",
+      "jaccard": 0.0
+    },
+    {
+      "left": "bench\\reference\\pancakeswap-bsc-v3-2026-12-01.json",
+      "right": "bench\\reference\\pancakeswap-bsc-infinityBin-2026-12-01.json",
+      "jaccard": 0.0
+    },
+    {
+      "left": "bench\\reference\\pancakeswap-bsc-v3-2026-12-01.json",
+      "right": "bench\\reference\\pancakeswap-bsc-infinityCl-2026-12-01.json",
+      "jaccard": 0.0
+    },
+    {
+      "left": "bench\\reference\\pancakeswap-bsc-v3-2026-12-01.json",
+      "right": "bench\\reference\\pancakeswap-bsc-infinityStable-2026-12-01.json",
+      "jaccard": 0.0
+    },
+    {
+      "left": "bench\\reference\\pancakeswap-bsc-stable-2026-12-01.json",
+      "right": "bench\\reference\\pancakeswap-bsc-infinityBin-2026-12-01.json",
+      "jaccard": 0.0
+    },
+    {
+      "left": "bench\\reference\\pancakeswap-bsc-stable-2026-12-01.json",
+      "right": "bench\\reference\\pancakeswap-bsc-infinityCl-2026-12-01.json",
+      "jaccard": 0.0
+    },
+    {
+      "left": "bench\\reference\\pancakeswap-bsc-stable-2026-12-01.json",
+      "right": "bench\\reference\\pancakeswap-bsc-infinityStable-2026-12-01.json",
+      "jaccard": 0.0
+    },
+    {
+      "left": "bench\\reference\\pancakeswap-bsc-infinityBin-2026-12-01.json",
+      "right": "bench\\reference\\pancakeswap-bsc-infinityCl-2026-12-01.json",
+      "jaccard": 0.0
+    },
+    {
+      "left": "bench\\reference\\pancakeswap-bsc-infinityBin-2026-12-01.json",
+      "right": "bench\\reference\\pancakeswap-bsc-infinityStable-2026-12-01.json",
+      "jaccard": 0.0
+    },
+    {
+      "left": "bench\\reference\\pancakeswap-bsc-infinityCl-2026-12-01.json",
+      "right": "bench\\reference\\pancakeswap-bsc-infinityStable-2026-12-01.json",
+      "jaccard": 0.0
+    }
+  ]
+}

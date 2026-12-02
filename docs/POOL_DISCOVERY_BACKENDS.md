@@ -60,4 +60,4 @@ The continuous report adds per-tick CPU/allocator-tracked peak heap, observed he
 - External sources are never on the continuous critical path.
 - No 30-day scan should run without explicit approval and a recorded RPC budget.
 
-See `docs/benchmarks/avalanche-backfill-pilot.md` for the measured baseline, `docs/benchmarks/manager-memory-2026-11-29.md` for the Live memory guard, and `docs/POOL_SOURCE_MATRIX.md` for reference-tier definitions.
+See `docs/benchmarks/avalanche-backfill-pilot.md` for the 1,000/10,000-block baseline, `docs/benchmarks/discovery-backends-avalanche-2026-12-02.md` for the current backend comparison and provider caveats, `docs/benchmarks/manager-memory-2026-11-29.md` for the Live memory guard, and `docs/POOL_SOURCE_MATRIX.md` for reference-tier definitions.
