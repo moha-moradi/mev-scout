@@ -1,0 +1,976 @@
+{
+  "tier": "A",
+  "completeness": "canonical_registry_list_snapshot",
+  "scope": {
+    "chain_id": 43114,
+    "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+    "frozen_head": 101993299,
+    "pool_count": 55,
+    "method": "pool_count() + pool_list(uint256) at the frozen head; creation blocks from PlainPoolDeployed/MetaPoolDeployed logs; registry/log order verified by matching each pool's coins() to the corresponding creation event",
+    "order_verification": "coins(uint256) called on pool_list(i) at the frozen head equals the coins array in the i-th creation event",
+    "event_note": "PlainPoolDeployed(address[],uint256,uint256,address) and MetaPoolDeployed(address,address,uint256,uint256,address) do not contain the new pool address; registry order is mapped to log order.",
+    "first_creation_block": 38813389
+  },
+  "pools": [
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xd8001ce95a13168aa4f7d70b5298962b7cadf6dd",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 0,
+      "creation_block": 38813389,
+      "creation_log_index": 10,
+      "creation_tx": "0x3de25998c0e81ec1666bf97254567e3311f8a0f4155477d2ad854c9868801ec1",
+      "event": "plain",
+      "event_coins": [
+        "0x646796f89431f474b8d55a5c7425ec8696772a5e",
+        "0x3d947fa82723b78e67730c113188bed865167a31",
+        "0x5211176fc476da0601b42cf71518d026fc093de6",
+        "0x9702230a8ea53601f5cd2dc00fdbc13d4df4a8c7",
+        "0x40fc7408a060cbef1fe63f7182870184d7ff95e3",
+        "0x4a5aa84da4033a8da887815423eb10c4ef24dc50"
+      ]
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x854ec4ede802e1205802c2bd2c08a43f778fc9a6",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 1,
+      "creation_block": 38814131,
+      "creation_log_index": 3,
+      "creation_tx": "0xe80a51e6cd7325e04c3b569e649e244029b40f3ffca67fea62667a13da9d1abf",
+      "event": "plain",
+      "event_coins": [
+        "0x4fa737564f320f4a21a2bf43e0322b160bab17d5",
+        "0xff78828a56543476875551d31792137848e626c5",
+        "0x11326a37e262189aefb03484a681539afb80c1a2",
+        "0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e",
+        "0xbf25a2cb61f453ce8ea84c369a9907abdaaa6056",
+        "0xd0d8440d199b087f898d80a012fd79b427e2cbaa"
+      ]
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x28f209844029755fc563c1bd4fd21f42dc7ce0e4",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 2,
+      "creation_block": 38814336,
+      "creation_log_index": 6,
+      "creation_tx": "0xb441acfdf007ae3198e615fa3a696ab138714bf73569913dfbdd1aeda243dd86",
+      "event": "plain",
+      "event_coins": [
+        "0xe79df24b3b1e0d248de8feb1f8bedc6221dad960",
+        "0xdcd1dd03b2c7ed2ea127c968d4c032130f6baee6",
+        "0x7e1f532f86bca89d91f61085a26bfc3ab3264fe8",
+        "0xd586e7f844cea2f87f50152665bcbc2c279d8d70",
+        "0xd33fbb4951fc744af374595cf7f0a5b62b0540a7",
+        "0xdf83ea3a779eb4486f649513282c4f0772bab92a"
+      ]
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x6897a14d6093fd4e5e403b9b8729768e8418f88e",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 3,
+      "creation_block": 38814459,
+      "creation_log_index": 22,
+      "creation_tx": "0xb898bb676de67ec36c43ab82e901e4762c93b2eb63738f3cb967a89bf00ec29a",
+      "event": "plain",
+      "event_coins": [
+        "0xcf2cb841dddf16e181d64acd91656a97e1e4c20d",
+        "0x1123f3a1394f0efc2f34a1cbec887873361e96f0",
+        "0x399991f54ec6e4353d18a8e975ae4f68cfa234d6",
+        "0x1c20e891bab6b1727d14da358fae2984ed9b59eb",
+        "0xf4cd12d90b407d2bbc2ce4047d673f29c5513097",
+        "0x9791e2eec13ebb028fbd2f22a0267e1aba4f7aaf"
+      ]
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x0cb950575fa92bc74164de98ea1dc069ab23e590",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 4,
+      "creation_block": 38815327,
+      "creation_log_index": 43,
+      "creation_tx": "0x60a12ce048b3877b00a04945f22b3c167091249b778b0a622e7d4c9648f70165",
+      "event": "plain",
+      "event_coins": [
+        "0xd8001ce95a13168aa4f7d70b5298962b7cadf6dd",
+        "0x854ec4ede802e1205802c2bd2c08a43f778fc9a6",
+        "0x28f209844029755fc563c1bd4fd21f42dc7ce0e4",
+        "0x6897a14d6093fd4e5e403b9b8729768e8418f88e"
+      ]
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xadd3457632f2eaf21cb29ca8806297e199029135",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 5,
+      "creation_block": 39932416,
+      "creation_log_index": 13,
+      "creation_tx": "0xc4eccb59bf53b881e8b7de10558775499c97024287c0c3cb1df95997be758f35",
+      "event": "plain",
+      "event_coins": [
+        "0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e",
+        "0x4fbf0429599460d327bd5f55625e30e4fc066095",
+        "0x9702230a8ea53601f5cd2dc00fdbc13d4df4a8c7"
+      ]
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x46fbbf79c7616891e9fe054161a07ac2681bf2d8",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 6,
+      "creation_block": 40311411,
+      "creation_log_index": 17,
+      "creation_tx": "0x6e73aa4a6732c9fff2c087f7a3a1a6c72008153378d75f2fa99f8b33e2356c4b",
+      "event": "plain",
+      "event_coins": [
+        "0x2323dac85c6ab9bd6a8b5fb75b0581e31232d12b",
+        "0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e",
+        "0xd222e10d7fe6b7f9608f14a8b5cf703c74efbca1",
+        "0x9702230a8ea53601f5cd2dc00fdbc13d4df4a8c7"
+      ]
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x84d64037336de7814acd565bcf42d7f0a288e8fb",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 7,
+      "creation_block": 42299336,
+      "creation_log_index": 8,
+      "creation_tx": "0xfeaea54e2a1fba48084cec3fdca579d3bdc56c0ccac7fa4779e068bb7d2d1690",
+      "event": "plain",
+      "event_coins": [
+        "0xcb28a60ab86da028c97512fc5137df862362ceb5",
+        "0xb31f66aa3c1e785363f0875a1b74e27b85fd66c7",
+        "0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e"
+      ]
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x4696f5123a58cf09cb5e142376fd1d2b0b86c0ec",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 8,
+      "creation_block": 43065296,
+      "creation_log_index": 13,
+      "creation_tx": "0x18eb22df8831430683951945418b8d6817fca2edf55ef232a6880b97dc6cadbc",
+      "event": "plain",
+      "event_coins": [
+        "0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e",
+        "0xfab550568c688d5d8a52c7d794cb93edc26ec0ec"
+      ]
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x9f4d521f28055f489ab4d6c65a0cd472f3a72bae",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 9,
+      "creation_block": 43101512,
+      "creation_log_index": 16,
+      "creation_tx": "0xe848406993bdb64dd3182a22df1a6f5c27d008e951e3011e6424719416b2bc5f",
+      "event": "plain",
+      "event_coins": [
+        "0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e",
+        "0xfab550568c688d5d8a52c7d794cb93edc26ec0ec"
+      ]
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xf319d547cb0cae144c6745b7ca2b9c9b1da9eaff",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 10,
+      "creation_block": 43444846,
+      "creation_log_index": 41,
+      "creation_tx": "0x3af5d195983de3bcc710e53594b900a87946eedf59c3ab33584d0cf6ca521143",
+      "event": "plain",
+      "event_coins": [
+        "0xad270b7ccf1025d79dd5bb08051b7fee8020c1ef",
+        "0xa7d7079b0fead91f3e65f86e8915cb59c1a4c664"
+      ]
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xb7bacf5b5ac719e9a2b88c5e192ba2955a446c38",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 11,
+      "creation_block": 44099442,
+      "creation_log_index": 31,
+      "creation_tx": "0x19ce40ad66ae1a3e98b6c799532c49b42dc237edf9ab82c6da963bf0931bddd0",
+      "event": "plain",
+      "event_coins": [
+        "0xc3dd9578dae9ab2d3206c05fc06440b7d432230e",
+        "0xc7198437980c041c805a1edcba50c1ce5db95118"
+      ]
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x4b3ef671ebb74fa057b77e2e3e1bed6e251d4b73",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 12,
+      "creation_block": 46079331,
+      "creation_log_index": 26,
+      "creation_tx": "0xadd9c03fb48892dd050d9a7368a8ef0807a440fd4076ea2c75177dd731a63328",
+      "event": "plain",
+      "event_coins": [
+        "0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e",
+        "0xc8e9053d354976ccd78f58fdbc7df2b0a9a127e6"
+      ]
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x12756328f321072e565132d16c80d07c7da975cf",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 13,
+      "creation_block": 46870181,
+      "creation_log_index": 12,
+      "creation_tx": "0x4517313434738402037fabd2f0c1d32451144ceed5e5ba751908eaffe83098bf",
+      "event": "plain",
+      "event_coins": [
+        "0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e",
+        "0xc8e9053d354976ccd78f58fdbc7df2b0a9a127e6"
+      ]
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xca782fdbff0c9c791a5997f60d978a6b1ad6c372",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 14,
+      "creation_block": 54530366,
+      "creation_log_index": 29,
+      "creation_tx": "0xd554437d7dba695d5c4a2015b7e17234f9d1c4b622a7364651cbaec0bedf442e",
+      "event": "plain",
+      "event_coins": [
+        "0x37e72ff1f16d0e96b965bedb8fe444f0e9ec26bb",
+        "0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e"
+      ]
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x196d64630aecbbe2ebde756bfe9501868eaf3942",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 15,
+      "creation_block": 55223262,
+      "creation_log_index": 1,
+      "creation_tx": "0x735455f022dc98a4279833c3156d6d5cd72a1189e7798fa2573c648e4f504ff7",
+      "event": "plain",
+      "event_coins": [
+        "0x47b2d5ff8c4f55f8606a76ec0711eba5e6e80352",
+        "0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e"
+      ]
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xea58b1bb61e9d9f66b744d08d5a18cb781f0bb0a",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 16,
+      "creation_block": 55907457,
+      "creation_log_index": 2,
+      "creation_tx": "0x954f9b80bfd483d2f11032cb1c6ef95ffa505d8d659350dec3ca6b466b00558b",
+      "event": "plain",
+      "event_coins": [
+        "0xd586e7f844cea2f87f50152665bcbc2c279d8d70",
+        "0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e",
+        "0x9702230a8ea53601f5cd2dc00fdbc13d4df4a8c7"
+      ]
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x939a5a400fc47ac5ca9dfc3c3008d77200b56964",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 17,
+      "creation_block": 57808140,
+      "creation_log_index": 2,
+      "creation_tx": "0xbac11f27d817ec97dffc40c7fd2eec399bab210cd10f3bf9ef6aa4f51a3ec31b",
+      "event": "plain",
+      "event_coins": [
+        "0xc7198437980c041c805a1edcba50c1ce5db95118",
+        "0xa7d7079b0fead91f3e65f86e8915cb59c1a4c664",
+        "0xd586e7f844cea2f87f50152665bcbc2c279d8d70"
+      ]
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xcd4e41382940f46c2ba7291364b43fda0f5c2b02",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 18,
+      "creation_block": 59551674,
+      "creation_log_index": 11,
+      "creation_tx": "0x0a5eca311e02fc79dd2e2dc049e7c675db77dc02b9496d19970ca40a840352ba",
+      "event": "plain",
+      "event_coins": [
+        "0xd586e7f844cea2f87f50152665bcbc2c279d8d70",
+        "0xa7d7079b0fead91f3e65f86e8915cb59c1a4c664",
+        "0x152b9d0fdc40c096757f570a51e494bd4b943e50"
+      ]
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xe0216ce4a0c2d25794bb5bc1e5c735ca63d3abaa",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 19,
+      "creation_block": 66922256,
+      "creation_log_index": 31,
+      "creation_tx": "0x8249b26319ec8d87f68a44b4dd575a394d2cb94b4238faf7d6d3df10c2f29880",
+      "event": "plain",
+      "event_coins": [
+        "0x4772d2e014f9fc3a820c444e3313968e9a5c8121",
+        "0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e"
+      ]
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x35ef1f016d7ec876d8042bc95397acc55ab219ad",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 20,
+      "creation_block": 67683434,
+      "creation_log_index": 16,
+      "creation_tx": "0x6045af22fab245f2fd17d62446681aa96b1bd4d9ffc5fcd10c1e499b41f8bac9",
+      "event": "plain",
+      "event_coins": [
+        "0x9702230a8ea53601f5cd2dc00fdbc13d4df4a8c7",
+        "0x5d3a1ff2b6bab83b63cd9ad0787074081a52ef34"
+      ]
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xaebddadb5b844fcf069d04ac838dd9860de9807e",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 21,
+      "creation_block": 68439644,
+      "creation_log_index": 1,
+      "creation_tx": "0x2ce2ae9841bf8b2c3adf150f46280de00d88fc1127a74d2d1d8a49d25040a25e",
+      "event": "plain",
+      "event_coins": [
+        "0x6144d5186cebff96f8e02f22c6001ed19670ad28",
+        "0xad47a9b2bc081d074ec25a0953ddc11e650b1784"
+      ]
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xb0847b7ae5b7a6268ab0d54610e90bba871158e1",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 22,
+      "creation_block": 70426216,
+      "creation_log_index": 54,
+      "creation_tx": "0xb126a2a0ef28ae3d242b3d3af9f5d38cb4847075fce10319c7f01852a37d243a",
+      "event": "plain",
+      "event_coins": [
+        "0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e",
+        "0xf14f4ce569cb3679e99d5059909e23b07bd2f387"
+      ]
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x25955244e2a95babeed5ed5f3d73afa4b23f99c9",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 23,
+      "creation_block": 71389974,
+      "creation_log_index": 10,
+      "creation_tx": "0x13d14bf0ea43ac6ff5c263c11d52441d67fe3267d294bf316a5c6ffb5cc22d64",
+      "event": "plain",
+      "event_coins": [
+        "0x14a84f1a61ccd7d1be596a6cc11fe33a36bc1646",
+        "0x2b2c81e08f1af8835a78bb2a90ae924ace0ea4be"
+      ]
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xcf24cdf66fb57169880240bf761457910b9498ed",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 24,
+      "creation_block": 72728030,
+      "creation_log_index": 28,
+      "creation_tx": "0x340e3c7d17f68f885b07abaf0c3a57e07e269311f9b9844808efe4fc6d512d0b",
+      "event": "plain",
+      "event_coins": [
+        "0xacfde47705e1729e5c485d79b03f618042a41e36",
+        "0x30579f91d2885bddf4e6d50908d90d1011bfd2fc"
+      ]
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xda6e0302801690890ad61c749bf09c3685543697",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 25,
+      "creation_block": 72728393,
+      "creation_log_index": 12,
+      "creation_tx": "0xcbe3d5bc113cffc7b9ebed22deddb0d7a91966e45c38c1b7a38b3b67bff46949",
+      "event": "plain",
+      "event_coins": [
+        "0xacfde47705e1729e5c485d79b03f618042a41e36",
+        "0xf29680925c22340afb9c4fbfd5e39dc45d98e4ba"
+      ]
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x7b2189fb0e0c94c47836c2361a8c1b5edfacdd59",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 26,
+      "creation_block": 73195473,
+      "creation_log_index": 11,
+      "creation_tx": "0x351b2558631537a393b2aa54bfe2bd11d5bb0423f7eeba8afac6d5883646c347",
+      "event": "plain",
+      "event_coins": [
+        "0xcc18b41a0f63c67f17f23388c848aec67b583422",
+        "0x580d5e1399157fd0d58218b7a514b60974f2ab01"
+      ]
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x5225010a0ae133b357861782b0b865a48471b2c5",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 27,
+      "creation_block": 73320108,
+      "creation_log_index": 16,
+      "creation_tx": "0xd3eb44918313bf32b3a7478e0d3af5f51339ae419d777bf50b7a129d38903244",
+      "event": "plain",
+      "event_coins": [
+        "0xcc18b41a0f63c67f17f23388c848aec67b583422",
+        "0x580d5e1399157fd0d58218b7a514b60974f2ab01"
+      ]
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xa70af99bff6b168327f9d1480e29173e757c7904",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 28,
+      "creation_block": 73352522,
+      "creation_log_index": 21,
+      "creation_tx": "0x8edcc2a3e817fa692cc9208b5f606ed56a4a50b4b2c4ad369d8b0161e21db2c1",
+      "event": "plain",
+      "event_coins": [
+        "0xcc18b41a0f63c67f17f23388c848aec67b583422",
+        "0x580d5e1399157fd0d58218b7a514b60974f2ab01"
+      ]
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x62c949ee985b125ff2d7ddcf4fe7aecb0a040e2a",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 29,
+      "creation_block": 73574058,
+      "creation_log_index": 2,
+      "creation_tx": "0x360ef509277e8f60b426bf75cea1db42940642323025049702ff7533ce44d014",
+      "event": "plain",
+      "event_coins": [
+        "0xcc18b41a0f63c67f17f23388c848aec67b583422",
+        "0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e"
+      ]
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x864490cf55dc2dee3f0ca4d06f5f80b2bb154a03",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 30,
+      "creation_block": 76394955,
+      "creation_log_index": 11,
+      "creation_tx": "0xb39ffd212bfd883b424fc6e380566f54e48f278fd0057ecc4ba9a2b9eb3172cc",
+      "event": "plain",
+      "event_coins": [
+        "0x80eede496655fb9047dd39d9f418d5483ed600df",
+        "0x9ee1963f05553ef838604dd39403be21cef26aa4"
+      ]
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xa9d7d3d7e68a0cae89fb33c736199172f405c8d3",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 31,
+      "creation_block": 82363093,
+      "creation_log_index": 27,
+      "creation_tx": "0x1597baa75da49d95a83818201ecad2aaf77b4f08db694d5f9fa24193bab67710",
+      "event": "plain",
+      "event_coins": [
+        "0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e",
+        "0x86ff09db814ac346a7c6fe2cd648f27706d1d470"
+      ]
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x50b20884eaeccb4ee00872fa51c49e196f1f8ab5",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 32,
+      "creation_block": 84056005,
+      "creation_log_index": 58,
+      "creation_tx": "0x9259619ecf343ad065fab65cbaddf8c67cc5716530c2ba6e061872a17b065c60",
+      "event": "plain",
+      "event_coins": [
+        "0x3144975fc0458ee0bf9bcf4b8226affe253e991f",
+        "0x9702230a8ea53601f5cd2dc00fdbc13d4df4a8c7"
+      ]
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x8f73bcc89a207e7c34aecb2d1698cfe08696e9c0",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 33,
+      "creation_block": 85764569,
+      "creation_log_index": 40,
+      "creation_tx": "0x7017c1cf32e80b4b3a5366b3094479a8f0a1d2fd27b25c63b373daca98573bbe",
+      "event": "plain",
+      "event_coins": [
+        "0x49d5c2bdffac6ce2bfdb6640f4f80f226bc10bab",
+        "0xb31f66aa3c1e785363f0875a1b74e27b85fd66c7"
+      ]
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x4e8b87931ea06376546b2bfb45d168d63c421947",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 34,
+      "creation_block": 85776313,
+      "creation_log_index": 9,
+      "creation_tx": "0xd13c2a3b647484d519b9be844954b89094dc72e63f17fb90c67156d0e44bab81",
+      "event": "plain",
+      "event_coins": [
+        "0x49d5c2bdffac6ce2bfdb6640f4f80f226bc10bab",
+        "0xb31f66aa3c1e785363f0875a1b74e27b85fd66c7"
+      ]
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xcfde19f1a09206bb024f5c4bf61c40670fdff449",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 35,
+      "creation_block": 85809685,
+      "creation_log_index": 3,
+      "creation_tx": "0x882ffeff76190bfaa30fbcbb5443a1bff8d3226d757066bab4e810300ea11656",
+      "event": "plain",
+      "event_coins": [
+        "0x49d5c2bdffac6ce2bfdb6640f4f80f226bc10bab",
+        "0xb31f66aa3c1e785363f0875a1b74e27b85fd66c7"
+      ]
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x6dc1d18b77acb197687778c05dda20513244f30d",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 36,
+      "creation_block": 85813319,
+      "creation_log_index": 16,
+      "creation_tx": "0xf7a276009505700b60abbd9af3a747ece0391d46f9e2256c0f903c5c1d3d176a",
+      "event": "plain",
+      "event_coins": [
+        "0x49d5c2bdffac6ce2bfdb6640f4f80f226bc10bab",
+        "0xb31f66aa3c1e785363f0875a1b74e27b85fd66c7"
+      ]
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xd8766ce6fe619f3c41ccef22e4c2dc37fdb23374",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 37,
+      "creation_block": 85822784,
+      "creation_log_index": 51,
+      "creation_tx": "0xd26aa98b1a288ab23944203dcfea895529e8b317bd191f41421371a2b06a73dc",
+      "event": "plain",
+      "event_coins": [
+        "0x49d5c2bdffac6ce2bfdb6640f4f80f226bc10bab",
+        "0xb31f66aa3c1e785363f0875a1b74e27b85fd66c7"
+      ]
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x5ee42b2ff79cec376deb33fd4b855ec6569c6c6c",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 38,
+      "creation_block": 87402100,
+      "creation_log_index": 32,
+      "creation_tx": "0xa433b4397cbdd60a50ba3669a35295691bacb97c52da18c96a7a2d6ff3b4630d",
+      "event": "plain",
+      "event_coins": [
+        "0xb31f66aa3c1e785363f0875a1b74e27b85fd66c7",
+        "0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e"
+      ]
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x6eb3605c2e7c5a53dc12ccbd5c3d3c633d2abe3a",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 39,
+      "creation_block": 87402300,
+      "creation_log_index": 32,
+      "creation_tx": "0xf553ba43147156b00ae23ef822e8e89b7ee3f65828a074fc3a4e44a46d2a97f5",
+      "event": "plain",
+      "event_coins": [
+        "0xb31f66aa3c1e785363f0875a1b74e27b85fd66c7",
+        "0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e"
+      ]
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x46dcae44a3c3ef0982e75cd50939f6cd30db9004",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 40,
+      "creation_block": 87601157,
+      "creation_log_index": 30,
+      "creation_tx": "0xdc0dba998850ed787bc67b9ddb3bb799a71ad4a13ec59b2ecb10dffa5fbcbe13",
+      "event": "plain",
+      "event_coins": [
+        "0x49d5c2bdffac6ce2bfdb6640f4f80f226bc10bab",
+        "0xb31f66aa3c1e785363f0875a1b74e27b85fd66c7"
+      ]
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x3165fbc056036ad3bc38ddf39f1764220a0e562a",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 41,
+      "creation_block": 87622496,
+      "creation_log_index": 27,
+      "creation_tx": "0xc8793a48878e3a4ade5a59f8ec1754c58c539896134dccee86e6a89f91896bf7",
+      "event": "plain",
+      "event_coins": [
+        "0xb31f66aa3c1e785363f0875a1b74e27b85fd66c7",
+        "0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e"
+      ]
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x5132b719c74107e6152a0affb4b66949f7d735a9",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 42,
+      "creation_block": 87622642,
+      "creation_log_index": 4,
+      "creation_tx": "0x75ad571121766331933616eecf9234512e207e38e2c88b0d462c13715ecfc864",
+      "event": "plain",
+      "event_coins": [
+        "0x49d5c2bdffac6ce2bfdb6640f4f80f226bc10bab",
+        "0xb31f66aa3c1e785363f0875a1b74e27b85fd66c7"
+      ]
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xafa665819403bebef845aa1a4d45327f4d66a44e",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 43,
+      "creation_block": 87667634,
+      "creation_log_index": 96,
+      "creation_tx": "0x53b9d85a1f5943c9880df76f4177354838ddcdd7a40c75785368afc16bd59c90",
+      "event": "plain",
+      "event_coins": [
+        "0x9702230a8ea53601f5cd2dc00fdbc13d4df4a8c7",
+        "0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e"
+      ]
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x54138e8b40df7c3639e6a044dc57173eb830b972",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 44,
+      "creation_block": 87956730,
+      "creation_log_index": 15,
+      "creation_tx": "0x17764a8656614a7dc68dc191442a81b055ebd96672e20a3eb7f8fcbececa272f",
+      "event": "plain",
+      "event_coins": [
+        "0x49d5c2bdffac6ce2bfdb6640f4f80f226bc10bab",
+        "0xb31f66aa3c1e785363f0875a1b74e27b85fd66c7"
+      ]
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xf8cd2b492bfdf2a95512174cb96685e41cc06767",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 45,
+      "creation_block": 89066336,
+      "creation_log_index": 3,
+      "creation_tx": "0x80699b02b314d3efc82347454b7b71410501bb337ef342fcac9b72c8bf15f88a",
+      "event": "plain",
+      "event_coins": [
+        "0x49d5c2bdffac6ce2bfdb6640f4f80f226bc10bab",
+        "0xb31f66aa3c1e785363f0875a1b74e27b85fd66c7"
+      ]
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x0604aa49f8d1ca34ad6dc934bb5e369767e509d4",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 46,
+      "creation_block": 89099904,
+      "creation_log_index": 12,
+      "creation_tx": "0xc996665a77b3e98b71df2da9b711026f0745f205035cd476be5f6d274216e83d",
+      "event": "plain",
+      "event_coins": [
+        "0x49d5c2bdffac6ce2bfdb6640f4f80f226bc10bab",
+        "0xb31f66aa3c1e785363f0875a1b74e27b85fd66c7"
+      ]
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x6a6b04be8b880fcd41c7e23f0a668dc15a2f0d25",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 47,
+      "creation_block": 89100823,
+      "creation_log_index": 14,
+      "creation_tx": "0x13ba9c8bf6d9e22f3eb711ff6be798c6cf1120774eca79c7465421d381a5a6d7",
+      "event": "plain",
+      "event_coins": [
+        "0xb31f66aa3c1e785363f0875a1b74e27b85fd66c7",
+        "0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e"
+      ]
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xcaa5338c5e5464fb176340e1e96d9acfc3d74a76",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 48,
+      "creation_block": 89112817,
+      "creation_log_index": 11,
+      "creation_tx": "0x7decfa2b9d51f6d75f74bcc0dea41a11f1b6ece36fbd0569a3868a200c200bb3",
+      "event": "plain",
+      "event_coins": [
+        "0x49d5c2bdffac6ce2bfdb6640f4f80f226bc10bab",
+        "0xb31f66aa3c1e785363f0875a1b74e27b85fd66c7"
+      ]
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x9dfde1b4d9950b793accb951d243eafd33d117d2",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 49,
+      "creation_block": 89113304,
+      "creation_log_index": 128,
+      "creation_tx": "0xe11d866f2f06d0e976dca5360d7c405ef4f95372afafe16c24dab3596b3e7c31",
+      "event": "plain",
+      "event_coins": [
+        "0xb31f66aa3c1e785363f0875a1b74e27b85fd66c7",
+        "0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e"
+      ]
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xbb2a7485490eb3ec8c2f34cf798a2b2c1f17b30b",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 50,
+      "creation_block": 91204738,
+      "creation_log_index": 21,
+      "creation_tx": "0x866acada6ff0e1dfaed33cda4f5b25ee35dfb997a9919c44ac39e8138a982af9",
+      "event": "plain",
+      "event_coins": [
+        "0xb31f66aa3c1e785363f0875a1b74e27b85fd66c7",
+        "0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e"
+      ]
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x597803b877deb663c1eb9eadfa125201bbf0e0e9",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 51,
+      "creation_block": 93797707,
+      "creation_log_index": 460,
+      "creation_tx": "0x1d7c67173e231f6853b0859d4419b20bc6214a8eb4f01cb6eaf5942f7e5e1269",
+      "event": "plain",
+      "event_coins": [
+        "0xb31f66aa3c1e785363f0875a1b74e27b85fd66c7",
+        "0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e"
+      ]
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x628350e16b665e0caa9bc8edbbbe0db31efb3bdc",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 52,
+      "creation_block": 93836194,
+      "creation_log_index": 39,
+      "creation_tx": "0xe4543350d9cb513962546ebf5a299a0d2d62d1d0b328601dd7bbc9a9e8339642",
+      "event": "plain",
+      "event_coins": [
+        "0xb31f66aa3c1e785363f0875a1b74e27b85fd66c7",
+        "0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e"
+      ]
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xc2e5e6eddca0f09529bd26733bf9bedd4186f2ef",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 53,
+      "creation_block": 93975544,
+      "creation_log_index": 5,
+      "creation_tx": "0x4172c8d1fed10dd6542a92ed90d9c157b9cc071c8a787ab1ff7aef74e966dd8d",
+      "event": "plain",
+      "event_coins": [
+        "0xb31f66aa3c1e785363f0875a1b74e27b85fd66c7",
+        "0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e"
+      ]
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x501489231c23ff9bcda32683fa304c92228b7db1",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 54,
+      "creation_block": 100112724,
+      "creation_log_index": 10,
+      "creation_tx": "0x7e9cdae5c1e14a491b98316df4d302072108e93c5da2942730d951743e37e7f5",
+      "event": "plain",
+      "event_coins": [
+        "0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e",
+        "0x152b9d0fdc40c096757f570a51e494bd4b943e50"
+      ]
+    }
+  ]
+}

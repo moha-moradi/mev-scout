@@ -1,0 +1,19 @@
+{
+  "benchmark": "curve_ng_registry_enumeration",
+  "generated_at_unix": 1796219199,
+  "reference_path": "bench\\reference\\curve-avalanche-ng-factory-2026-12-02.json",
+  "reference_tier": "A",
+  "reference_completeness": "canonical_registry_list_snapshot",
+  "chain_id": 43114,
+  "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+  "frozen_head": 101993299,
+  "scanner_coverage": "exhaustive",
+  "scanner_pools": 55,
+  "reference_pools": 55,
+  "matched": 55,
+  "missing": [],
+  "additional": [],
+  "recall": 1.0,
+  "scanner_error_count": 0,
+  "caveat": "Reference and scanner both read the factory registry (`pool_count` + `pool_list`). The reference's creation logs independently confirm registry order and count transitions, but the Curve NG deployment events do not carry the new pool address, so this is a snapshot-completeness check rather than an event-recall measurement."
+}
