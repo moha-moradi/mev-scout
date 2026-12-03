@@ -65,8 +65,9 @@ pool state.
 
 ## Remaining work
 
-A real venue-mix or full-inventory memory run is still open. It is blocked on a
-Tier A inventory large enough to be representative; the 75-pool W1 and 128-pool
-creation-windows inventories are too small for the 20k-pool guard test. The
-harness currently generates its synthetic universe and has no
-snapshot-input mode.
+A real venue-mix run now exists:
+`docs/benchmarks/manager-memory-real-mix-2026-12-03.md` uses the committed W1
+snapshot via the new `--from-snapshot` mode (a 607× replication of 33 real
+pools). A true full-inventory Tier A run (large, non-replicated inventory) is
+still open; feeding a full-universe snapshot to `--from-snapshot` is the
+remaining step.
