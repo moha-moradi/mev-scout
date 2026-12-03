@@ -6,6 +6,7 @@
 - **Inventory:** `bench/acquisition/creation-windows-publicnode.sqlite` (gitignored)
 - **Coverage artifact:** `bench/reference/avalanche-creation-windows-coverage-2026-12-02.json`
 - **Reference:** `bench/reference/avalanche-creation-windows-2026-12-02.json` (Tier A, `canonical_factory_enumeration_window_scoped`)
+- **2026-12-03 missed-event follow-up:** independent `PairCreated` logs reproduce the 6 reference pools exactly and the regenerated inventory matches all 6 events by address and `created_block` (`docs/benchmarks/missed-events-avalanche-creation-windows-2026-12-03.md`, `bench/reference/avalanche-creation-events-2026-12-03.json`, `bench/reference/avalanche-creation-windows-coverage-2026-12-03.json`).
 
 ## Scope and provenance
 

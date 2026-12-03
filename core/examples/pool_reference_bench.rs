@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use anyhow::{anyhow, Context, Result};
 use mev_scout_core::cache::SqliteStore;
 use mev_scout_core::pool::identity::PoolKey;
+use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Deserialize)]
@@ -66,6 +67,63 @@ struct Report {
     execution_ready_pools: usize,
     references: Vec<ReferenceReport>,
     overlap: Vec<Overlap>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    event_completeness: Option<EventCompleteness>,
+}
+
+#[derive(Debug, Deserialize)]
+struct EventsFile {
+    windows: Vec<EventsWindow>,
+}
+
+#[derive(Debug, Deserialize)]
+struct EventsWindow {
+    name: String,
+    factory: String,
+    from_block: u64,
+    to_block: u64,
+    #[serde(default)]
+    events: Vec<CreationEvent>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CreationEvent {
+    block_number: u64,
+    pair: String,
+}
+
+#[derive(Debug, Serialize)]
+struct EventBlockMismatch {
+    pair: String,
+    expected_block: u64,
+    inventory_block: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+struct EventWindowReport {
+    name: String,
+    factory: String,
+    from_block: u64,
+    to_block: u64,
+    events: usize,
+    matched_address: usize,
+    matched_address_and_block: usize,
+    missing_address: Vec<String>,
+    block_mismatch: Vec<EventBlockMismatch>,
+    event_recall_by_address: f64,
+    event_recall_by_address_and_block: f64,
+}
+
+#[derive(Debug, Serialize)]
+struct EventCompleteness {
+    events_path: String,
+    note: String,
+    windows: Vec<EventWindowReport>,
+    events_total: usize,
+    matched_address: usize,
+    matched_address_and_block: usize,
+    event_recall_by_address: f64,
+    event_recall_by_address_and_block: f64,
 }
 
 struct Args {
@@ -73,6 +131,7 @@ struct Args {
     db: PathBuf,
     chain_id: u64,
     out: Option<PathBuf>,
+    events: Option<PathBuf>,
 }
 
 fn parse_args() -> Result<Args> {
@@ -80,6 +139,7 @@ fn parse_args() -> Result<Args> {
     let mut db = None;
     let mut chain_id = None;
     let mut out = None;
+    let mut events = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -91,8 +151,11 @@ fn parse_args() -> Result<Args> {
                 chain_id = Some(args.next().context("--chain-id needs a value")?.parse()?)
             }
             "--out" => out = Some(PathBuf::from(args.next().context("--out needs a path")?)),
+            "--events" => {
+                events = Some(PathBuf::from(args.next().context("--events needs a path")?))
+            }
             "--help" | "-h" => {
-                println!("Usage: pool_reference_bench --reference <file>... --db <sqlite> --chain-id <id> [--out <json>]");
+                println!("Usage: pool_reference_bench --reference <file>... --db <sqlite> --chain-id <id> [--events <creation-events.json>] [--out <json>]");
                 std::process::exit(0);
             }
             other => return Err(anyhow!("unknown argument: {other}")),
@@ -103,6 +166,7 @@ fn parse_args() -> Result<Args> {
         db: db.context("--db is required")?,
         chain_id: chain_id.context("--chain-id is required")?,
         out,
+        events,
     })
 }
 
@@ -214,6 +278,99 @@ fn jaccard(left: &BTreeSet<String>, right: &BTreeSet<String>) -> f64 {
     }
 }
 
+/// Map lowercase pool address -> recorded `created_block` for address-keyed
+/// inventory rows. Singleton rows are excluded because a creation event carries
+/// a plain pair address.
+fn inventory_creation_blocks(
+    db: &PathBuf,
+    chain_id: u64,
+) -> Result<std::collections::BTreeMap<String, Option<i64>>> {
+    let conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .with_context(|| format!("open {} read-only", db.display()))?;
+    let mut stmt =
+        conn.prepare("SELECT pool_key, created_block FROM pool_identity WHERE chain_id = ?1")?;
+    let rows = stmt.query_map([chain_id as i64], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, Option<i64>>(1)?))
+    })?;
+    let mut blocks = std::collections::BTreeMap::new();
+    for row in rows {
+        let (pool_key, created_block) = row?;
+        let parts: Vec<&str> = pool_key.split(':').collect();
+        if parts.len() == 3 && parts[1] == "evm_pool_address" {
+            blocks.insert(parts[2].to_ascii_lowercase(), created_block);
+        }
+    }
+    Ok(blocks)
+}
+
+fn compute_event_completeness(
+    events_path: &PathBuf,
+    db: &PathBuf,
+    chain_id: u64,
+) -> Result<EventCompleteness> {
+    let text = fs::read_to_string(events_path)
+        .with_context(|| format!("read {}", events_path.display()))?;
+    let events_file: EventsFile =
+        serde_json::from_str(&text).with_context(|| format!("parse {}", events_path.display()))?;
+    let blocks = inventory_creation_blocks(db, chain_id)?;
+
+    let mut windows = Vec::new();
+    let (mut events_total, mut matched_address, mut matched_both) = (0usize, 0usize, 0usize);
+    for window in events_file.windows {
+        let mut window_matched_address = 0usize;
+        let mut window_matched_both = 0usize;
+        let mut missing_address = Vec::new();
+        let mut block_mismatch = Vec::new();
+        for event in &window.events {
+            events_total += 1;
+            let pair = event.pair.to_ascii_lowercase();
+            match blocks.get(&pair) {
+                Some(created_block) => {
+                    window_matched_address += 1;
+                    matched_address += 1;
+                    if *created_block == Some(event.block_number as i64) {
+                        window_matched_both += 1;
+                        matched_both += 1;
+                    } else {
+                        block_mismatch.push(EventBlockMismatch {
+                            pair,
+                            expected_block: event.block_number,
+                            inventory_block: *created_block,
+                        });
+                    }
+                }
+                None => missing_address.push(pair),
+            }
+        }
+        let denominator = window.events.len().max(1) as f64;
+        windows.push(EventWindowReport {
+            name: window.name,
+            factory: window.factory,
+            from_block: window.from_block,
+            to_block: window.to_block,
+            events: window.events.len(),
+            matched_address: window_matched_address,
+            matched_address_and_block: window_matched_both,
+            missing_address,
+            block_mismatch,
+            event_recall_by_address: window_matched_address as f64 / denominator,
+            event_recall_by_address_and_block: window_matched_both as f64 / denominator,
+        });
+    }
+
+    let denominator = events_total.max(1) as f64;
+    Ok(EventCompleteness {
+        events_path: events_path.display().to_string(),
+        note: "Address recall is exact. Address+block recall compares the event block with pool_identity.created_block; activity-discovered pools may record first-seen instead of the true creation block.".to_string(),
+        windows,
+        events_total,
+        matched_address,
+        matched_address_and_block: matched_both,
+        event_recall_by_address: matched_address as f64 / denominator,
+        event_recall_by_address_and_block: matched_both as f64 / denominator,
+    })
+}
+
 fn run(args: Args) -> Result<()> {
     let store = SqliteStore::open_read_only_with_chain_id(&args.db, args.chain_id)?;
     let inventory: BTreeSet<String> = store.list_master_inventory_keys()?.into_iter().collect();
@@ -265,6 +422,11 @@ fn run(args: Args) -> Result<()> {
         }
     }
 
+    let event_completeness = match &args.events {
+        Some(path) => Some(compute_event_completeness(path, &args.db, args.chain_id)?),
+        None => None,
+    };
+
     let report = Report {
         chain_id: args.chain_id,
         inventory_pools: inventory.len(),
@@ -273,6 +435,7 @@ fn run(args: Args) -> Result<()> {
         execution_ready_pools: execution.len(),
         references: reports,
         overlap,
+        event_completeness,
     };
     let json = serde_json::to_string_pretty(&report)?;
     if let Some(out) = args.out {
@@ -303,6 +466,7 @@ mod tests {
             canonical_identifier: identifier.to_string(),
             tvl_usd,
             family: None,
+            protocol: None,
         }
     }
 
