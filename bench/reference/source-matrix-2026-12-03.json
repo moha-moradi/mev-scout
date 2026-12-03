@@ -1,0 +1,1229 @@
+{
+  "observed_at": "2026-12-03T09:59:34Z",
+  "sources": [
+    {
+      "provider": "curve",
+      "chain": "ethereum",
+      "endpoint": "https://api.curve.finance/api/getPools/ethereum/main",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "address"
+      ],
+      "pagination": "single registry response; no pagination observed",
+      "limits": "registry subset only",
+      "freshness_field": "generatedTimeMs",
+      "completeness_tier": "B",
+      "completeness_label": "official_registry_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "49 canonical pool addresses observed",
+      "evidence": "bench/reference/curve-ethereum-main-2026-12-03.json"
+    },
+    {
+      "provider": "curve",
+      "chain": "ethereum",
+      "endpoint": "https://api.curve.finance/api/getPools/ethereum/crypto",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "address"
+      ],
+      "pagination": "single registry response; no pagination observed",
+      "limits": "registry subset only",
+      "freshness_field": "generatedTimeMs",
+      "completeness_tier": "B",
+      "completeness_label": "official_registry_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "8 canonical pool addresses observed",
+      "evidence": "bench/reference/curve-ethereum-crypto-2026-12-03.json"
+    },
+    {
+      "provider": "curve",
+      "chain": "bsc",
+      "endpoint": "https://api.curve.finance/api/getPools/bsc/main",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "address"
+      ],
+      "pagination": "single registry response; no pagination observed",
+      "limits": "registry subset only",
+      "freshness_field": "generatedTimeMs",
+      "completeness_tier": "B",
+      "completeness_label": "official_registry_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "0 canonical pool addresses observed",
+      "evidence": "bench/reference/curve-bsc-main-2026-12-03.json"
+    },
+    {
+      "provider": "curve",
+      "chain": "bsc",
+      "endpoint": "https://api.curve.finance/api/getPools/bsc/crypto",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "address"
+      ],
+      "pagination": "single registry response; no pagination observed",
+      "limits": "registry subset only",
+      "freshness_field": "generatedTimeMs",
+      "completeness_tier": "B",
+      "completeness_label": "official_registry_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "0 canonical pool addresses observed",
+      "evidence": "bench/reference/curve-bsc-crypto-2026-12-03.json"
+    },
+    {
+      "provider": "curve",
+      "chain": "polygon",
+      "endpoint": "https://api.curve.finance/api/getPools/polygon/main",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "address"
+      ],
+      "pagination": "single registry response; no pagination observed",
+      "limits": "registry subset only",
+      "freshness_field": "generatedTimeMs",
+      "completeness_tier": "B",
+      "completeness_label": "official_registry_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "2 canonical pool addresses observed",
+      "evidence": "bench/reference/curve-polygon-main-2026-12-03.json"
+    },
+    {
+      "provider": "curve",
+      "chain": "polygon",
+      "endpoint": "https://api.curve.finance/api/getPools/polygon/crypto",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "address"
+      ],
+      "pagination": "single registry response; no pagination observed",
+      "limits": "registry subset only",
+      "freshness_field": "generatedTimeMs",
+      "completeness_tier": "B",
+      "completeness_label": "official_registry_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "4 canonical pool addresses observed",
+      "evidence": "bench/reference/curve-polygon-crypto-2026-12-03.json"
+    },
+    {
+      "provider": "curve",
+      "chain": "avalanche",
+      "endpoint": "https://api.curve.finance/api/getPools/avalanche/main",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "address"
+      ],
+      "pagination": "single registry response; no pagination observed",
+      "limits": "registry subset only",
+      "freshness_field": "generatedTimeMs",
+      "completeness_tier": "B",
+      "completeness_label": "official_registry_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "5 canonical pool addresses observed",
+      "evidence": "bench/reference/curve-avalanche-main-2026-12-03.json"
+    },
+    {
+      "provider": "curve",
+      "chain": "avalanche",
+      "endpoint": "https://api.curve.finance/api/getPools/avalanche/crypto",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "address"
+      ],
+      "pagination": "single registry response; no pagination observed",
+      "limits": "registry subset only",
+      "freshness_field": "generatedTimeMs",
+      "completeness_tier": "B",
+      "completeness_label": "official_registry_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "2 canonical pool addresses observed",
+      "evidence": "bench/reference/curve-avalanche-crypto-2026-12-03.json"
+    },
+    {
+      "provider": "curve",
+      "chain": "arbitrum",
+      "endpoint": "https://api.curve.finance/api/getPools/arbitrum/main",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "address"
+      ],
+      "pagination": "single registry response; no pagination observed",
+      "limits": "registry subset only",
+      "freshness_field": "generatedTimeMs",
+      "completeness_tier": "B",
+      "completeness_label": "official_registry_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "5 canonical pool addresses observed",
+      "evidence": "bench/reference/curve-arbitrum-main-2026-12-03.json"
+    },
+    {
+      "provider": "curve",
+      "chain": "arbitrum",
+      "endpoint": "https://api.curve.finance/api/getPools/arbitrum/crypto",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "address"
+      ],
+      "pagination": "single registry response; no pagination observed",
+      "limits": "registry subset only",
+      "freshness_field": "generatedTimeMs",
+      "completeness_tier": "B",
+      "completeness_label": "official_registry_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "2 canonical pool addresses observed",
+      "evidence": "bench/reference/curve-arbitrum-crypto-2026-12-03.json"
+    },
+    {
+      "provider": "curve",
+      "chain": "base",
+      "endpoint": "https://api.curve.finance/api/getPools/base/main",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "address"
+      ],
+      "pagination": "single registry response; no pagination observed",
+      "limits": "registry subset only",
+      "freshness_field": "generatedTimeMs",
+      "completeness_tier": "B",
+      "completeness_label": "official_registry_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "0 canonical pool addresses observed",
+      "evidence": "bench/reference/curve-base-main-2026-12-03.json"
+    },
+    {
+      "provider": "curve",
+      "chain": "base",
+      "endpoint": "https://api.curve.finance/api/getPools/base/crypto",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "address"
+      ],
+      "pagination": "single registry response; no pagination observed",
+      "limits": "registry subset only",
+      "freshness_field": "generatedTimeMs",
+      "completeness_tier": "B",
+      "completeness_label": "official_registry_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "0 canonical pool addresses observed",
+      "evidence": "bench/reference/curve-base-crypto-2026-12-03.json"
+    },
+    {
+      "provider": "curve",
+      "chain": "optimism",
+      "endpoint": "https://api.curve.finance/api/getPools/optimism/main",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "address"
+      ],
+      "pagination": "single registry response; no pagination observed",
+      "limits": "registry subset only",
+      "freshness_field": "generatedTimeMs",
+      "completeness_tier": "B",
+      "completeness_label": "official_registry_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "4 canonical pool addresses observed",
+      "evidence": "bench/reference/curve-optimism-main-2026-12-03.json"
+    },
+    {
+      "provider": "curve",
+      "chain": "optimism",
+      "endpoint": "https://api.curve.finance/api/getPools/optimism/crypto",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "address"
+      ],
+      "pagination": "single registry response; no pagination observed",
+      "limits": "registry subset only",
+      "freshness_field": "generatedTimeMs",
+      "completeness_tier": "B",
+      "completeness_label": "official_registry_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "0 canonical pool addresses observed",
+      "evidence": "bench/reference/curve-optimism-crypto-2026-12-03.json"
+    },
+    {
+      "provider": "uniswap",
+      "chain": "multi",
+      "endpoint": "https://interface.gateway.uniswap.org/v1/graphql",
+      "verification_status": "unverified",
+      "http_status": 403,
+      "identity_fields": [],
+      "notes": "Browser-shaped Origin header still returns 'Missing Authentication Token'; ExploreStats connect endpoint also 403 (500 without auth message body). Trade API requires x-api-key per official FAQ.",
+      "evidence": null
+    },
+    {
+      "provider": "balancer",
+      "chain": "multi",
+      "endpoint": "https://api-v3.balancer.fi/graphql",
+      "verification_status": "unverified",
+      "http_status": 0,
+      "identity_fields": [],
+      "notes": "Official keyless GraphQL API documented at docs.balancer.fi; POST timed out twice from this network (0 bytes in 20s and 40s). Legacy hosts api.balancer.fi / data.balancer.fi no longer resolve.",
+      "evidence": null
+    },
+    {
+      "provider": "lfj",
+      "chain": "multi",
+      "endpoint": "https://api.lfj.dev/v1/pools/{chain}",
+      "verification_status": "unverified_key_required",
+      "http_status": 401,
+      "identity_fields": [],
+      "notes": "API contract fully documented at developers.lfj.gg (GET /v1/pools/{chain}, x-lfj-api-key auth); endpoint reachable and returns 401 without a key. Official on-chain alternative documented: POE Factory keeps a registry enumerable on-chain with the same address on every supported chain.",
+      "evidence": null
+    },
+    {
+      "provider": "aerodrome",
+      "chain": "base",
+      "endpoint": "on-chain sugar contracts (github.com/velodrome-finance/sugar)",
+      "verification_status": "unverified_no_hosted_api",
+      "http_status": 0,
+      "identity_fields": [],
+      "notes": "Protocol is on-chain by design: official sugar helper contracts enumerate pools over RPC; official indexer (velodrome-finance/indexer) is self-hosted Hasura GraphQL with no published hosted URL. No keyless HTTP data endpoint to verify.",
+      "evidence": null
+    },
+    {
+      "provider": "velodrome",
+      "chain": "optimism",
+      "endpoint": "on-chain sugar contracts (github.com/velodrome-finance/sugar)",
+      "verification_status": "unverified_no_hosted_api",
+      "http_status": 0,
+      "identity_fields": [],
+      "notes": "Same sugar/indexer integration as Aerodrome (shared codebase); no hosted public API.",
+      "evidence": null
+    },
+    {
+      "provider": "quickswap",
+      "chain": "polygon",
+      "endpoint": "The Graph gateway subgraphs",
+      "verification_status": "unverified_key_required",
+      "http_status": 0,
+      "identity_fields": [],
+      "notes": "docs.quickswap.exchange documents subgraph queries; The Graph Foundation gateway requires an API key and legacy hosted endpoints are retired.",
+      "evidence": null
+    },
+    {
+      "provider": "pancakeswap",
+      "chain": "bsc",
+      "registry": "v2",
+      "endpoint": "https://explorer.pancakeswap.com/api/cached/pools/list?protocols=v2&chains=bsc&limit=100",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "id"
+      ],
+      "pagination": "cursor-based (startCursor/endCursor/hasNextPage); server caps one page at 50 rows",
+      "limits": "official explorer ranked subset ordered by tvlUSD",
+      "freshness_field": "none in response; cached explorer snapshot",
+      "completeness_tier": "B",
+      "completeness_label": "official_ranked_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "50 canonical pool identities observed",
+      "evidence": "bench/reference/pancakeswap-bsc-v2-2026-12-03.json"
+    },
+    {
+      "provider": "pancakeswap",
+      "chain": "bsc",
+      "registry": "v3",
+      "endpoint": "https://explorer.pancakeswap.com/api/cached/pools/list?protocols=v3&chains=bsc&limit=100",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "id"
+      ],
+      "pagination": "cursor-based (startCursor/endCursor/hasNextPage); server caps one page at 50 rows",
+      "limits": "official explorer ranked subset ordered by tvlUSD",
+      "freshness_field": "none in response; cached explorer snapshot",
+      "completeness_tier": "B",
+      "completeness_label": "official_ranked_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "50 canonical pool identities observed",
+      "evidence": "bench/reference/pancakeswap-bsc-v3-2026-12-03.json"
+    },
+    {
+      "provider": "pancakeswap",
+      "chain": "bsc",
+      "registry": "stable",
+      "endpoint": "https://explorer.pancakeswap.com/api/cached/pools/list?protocols=stable&chains=bsc&limit=100",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "id"
+      ],
+      "pagination": "cursor-based (startCursor/endCursor/hasNextPage); server caps one page at 50 rows",
+      "limits": "official explorer ranked subset ordered by tvlUSD",
+      "freshness_field": "none in response; cached explorer snapshot",
+      "completeness_tier": "B",
+      "completeness_label": "official_ranked_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "9 canonical pool identities observed",
+      "evidence": "bench/reference/pancakeswap-bsc-stable-2026-12-03.json"
+    },
+    {
+      "provider": "pancakeswap",
+      "chain": "bsc",
+      "registry": "infinityBin",
+      "endpoint": "https://explorer.pancakeswap.com/api/cached/pools/list?protocols=infinityBin&chains=bsc&limit=100",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "id"
+      ],
+      "pagination": "cursor-based (startCursor/endCursor/hasNextPage); server caps one page at 50 rows",
+      "limits": "official explorer ranked subset ordered by tvlUSD",
+      "freshness_field": "none in response; cached explorer snapshot",
+      "completeness_tier": "B",
+      "completeness_label": "official_ranked_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "50 canonical pool identities observed",
+      "evidence": "bench/reference/pancakeswap-bsc-infinityBin-2026-12-03.json"
+    },
+    {
+      "provider": "pancakeswap",
+      "chain": "bsc",
+      "registry": "infinityCl",
+      "endpoint": "https://explorer.pancakeswap.com/api/cached/pools/list?protocols=infinityCl&chains=bsc&limit=100",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "id"
+      ],
+      "pagination": "cursor-based (startCursor/endCursor/hasNextPage); server caps one page at 50 rows",
+      "limits": "official explorer ranked subset ordered by tvlUSD",
+      "freshness_field": "none in response; cached explorer snapshot",
+      "completeness_tier": "B",
+      "completeness_label": "official_ranked_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "50 canonical pool identities observed",
+      "evidence": "bench/reference/pancakeswap-bsc-infinityCl-2026-12-03.json"
+    },
+    {
+      "provider": "pancakeswap",
+      "chain": "bsc",
+      "registry": "infinityStable",
+      "endpoint": "https://explorer.pancakeswap.com/api/cached/pools/list?protocols=infinityStable&chains=bsc&limit=100",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "id"
+      ],
+      "pagination": "cursor-based (startCursor/endCursor/hasNextPage); server caps one page at 50 rows",
+      "limits": "official explorer ranked subset ordered by tvlUSD",
+      "freshness_field": "none in response; cached explorer snapshot",
+      "completeness_tier": "B",
+      "completeness_label": "official_ranked_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "50 canonical pool identities observed",
+      "evidence": "bench/reference/pancakeswap-bsc-infinityStable-2026-12-03.json"
+    },
+    {
+      "provider": "pancakeswap",
+      "chain": "ethereum",
+      "registry": "v2",
+      "endpoint": "https://explorer.pancakeswap.com/api/cached/pools/list?protocols=v2&chains=ethereum&limit=100",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "id"
+      ],
+      "pagination": "cursor-based (startCursor/endCursor/hasNextPage); server caps one page at 50 rows",
+      "limits": "official explorer ranked subset ordered by tvlUSD",
+      "freshness_field": "none in response; cached explorer snapshot",
+      "completeness_tier": "B",
+      "completeness_label": "official_ranked_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "5 canonical pool identities observed",
+      "evidence": "bench/reference/pancakeswap-ethereum-v2-2026-12-03.json"
+    },
+    {
+      "provider": "pancakeswap",
+      "chain": "ethereum",
+      "registry": "v3",
+      "endpoint": "https://explorer.pancakeswap.com/api/cached/pools/list?protocols=v3&chains=ethereum&limit=100",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "id"
+      ],
+      "pagination": "cursor-based (startCursor/endCursor/hasNextPage); server caps one page at 50 rows",
+      "limits": "official explorer ranked subset ordered by tvlUSD",
+      "freshness_field": "none in response; cached explorer snapshot",
+      "completeness_tier": "B",
+      "completeness_label": "official_ranked_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "33 canonical pool identities observed",
+      "evidence": "bench/reference/pancakeswap-ethereum-v3-2026-12-03.json"
+    },
+    {
+      "provider": "pancakeswap",
+      "chain": "ethereum",
+      "registry": "stable",
+      "endpoint": "https://explorer.pancakeswap.com/api/cached/pools/list?protocols=stable&chains=ethereum&limit=100",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "id"
+      ],
+      "pagination": "cursor-based (startCursor/endCursor/hasNextPage); server caps one page at 50 rows",
+      "limits": "official explorer ranked subset ordered by tvlUSD",
+      "freshness_field": "none in response; cached explorer snapshot",
+      "completeness_tier": "B",
+      "completeness_label": "official_ranked_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "0 canonical pool identities observed",
+      "evidence": "bench/reference/pancakeswap-ethereum-stable-2026-12-03.json"
+    },
+    {
+      "provider": "pancakeswap",
+      "chain": "ethereum",
+      "registry": "infinityBin",
+      "endpoint": "https://explorer.pancakeswap.com/api/cached/pools/list?protocols=infinityBin&chains=ethereum&limit=100",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "id"
+      ],
+      "pagination": "cursor-based (startCursor/endCursor/hasNextPage); server caps one page at 50 rows",
+      "limits": "official explorer ranked subset ordered by tvlUSD",
+      "freshness_field": "none in response; cached explorer snapshot",
+      "completeness_tier": "B",
+      "completeness_label": "official_ranked_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "0 canonical pool identities observed",
+      "evidence": "bench/reference/pancakeswap-ethereum-infinityBin-2026-12-03.json"
+    },
+    {
+      "provider": "pancakeswap",
+      "chain": "ethereum",
+      "registry": "infinityCl",
+      "endpoint": "https://explorer.pancakeswap.com/api/cached/pools/list?protocols=infinityCl&chains=ethereum&limit=100",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "id"
+      ],
+      "pagination": "cursor-based (startCursor/endCursor/hasNextPage); server caps one page at 50 rows",
+      "limits": "official explorer ranked subset ordered by tvlUSD",
+      "freshness_field": "none in response; cached explorer snapshot",
+      "completeness_tier": "B",
+      "completeness_label": "official_ranked_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "0 canonical pool identities observed",
+      "evidence": "bench/reference/pancakeswap-ethereum-infinityCl-2026-12-03.json"
+    },
+    {
+      "provider": "pancakeswap",
+      "chain": "ethereum",
+      "registry": "infinityStable",
+      "endpoint": "https://explorer.pancakeswap.com/api/cached/pools/list?protocols=infinityStable&chains=ethereum&limit=100",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "id"
+      ],
+      "pagination": "cursor-based (startCursor/endCursor/hasNextPage); server caps one page at 50 rows",
+      "limits": "official explorer ranked subset ordered by tvlUSD",
+      "freshness_field": "none in response; cached explorer snapshot",
+      "completeness_tier": "B",
+      "completeness_label": "official_ranked_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "0 canonical pool identities observed",
+      "evidence": "bench/reference/pancakeswap-ethereum-infinityStable-2026-12-03.json"
+    },
+    {
+      "provider": "pancakeswap",
+      "chain": "base",
+      "registry": "v2",
+      "endpoint": "https://explorer.pancakeswap.com/api/cached/pools/list?protocols=v2&chains=base&limit=100",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "id"
+      ],
+      "pagination": "cursor-based (startCursor/endCursor/hasNextPage); server caps one page at 50 rows",
+      "limits": "official explorer ranked subset ordered by tvlUSD",
+      "freshness_field": "none in response; cached explorer snapshot",
+      "completeness_tier": "B",
+      "completeness_label": "official_ranked_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "4 canonical pool identities observed",
+      "evidence": "bench/reference/pancakeswap-base-v2-2026-12-03.json"
+    },
+    {
+      "provider": "pancakeswap",
+      "chain": "base",
+      "registry": "v3",
+      "endpoint": "https://explorer.pancakeswap.com/api/cached/pools/list?protocols=v3&chains=base&limit=100",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "id"
+      ],
+      "pagination": "cursor-based (startCursor/endCursor/hasNextPage); server caps one page at 50 rows",
+      "limits": "official explorer ranked subset ordered by tvlUSD",
+      "freshness_field": "none in response; cached explorer snapshot",
+      "completeness_tier": "B",
+      "completeness_label": "official_ranked_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "50 canonical pool identities observed",
+      "evidence": "bench/reference/pancakeswap-base-v3-2026-12-03.json"
+    },
+    {
+      "provider": "pancakeswap",
+      "chain": "base",
+      "registry": "stable",
+      "endpoint": "https://explorer.pancakeswap.com/api/cached/pools/list?protocols=stable&chains=base&limit=100",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "id"
+      ],
+      "pagination": "cursor-based (startCursor/endCursor/hasNextPage); server caps one page at 50 rows",
+      "limits": "official explorer ranked subset ordered by tvlUSD",
+      "freshness_field": "none in response; cached explorer snapshot",
+      "completeness_tier": "B",
+      "completeness_label": "official_ranked_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "0 canonical pool identities observed",
+      "evidence": "bench/reference/pancakeswap-base-stable-2026-12-03.json"
+    },
+    {
+      "provider": "pancakeswap",
+      "chain": "base",
+      "registry": "infinityBin",
+      "endpoint": "https://explorer.pancakeswap.com/api/cached/pools/list?protocols=infinityBin&chains=base&limit=100",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "id"
+      ],
+      "pagination": "cursor-based (startCursor/endCursor/hasNextPage); server caps one page at 50 rows",
+      "limits": "official explorer ranked subset ordered by tvlUSD",
+      "freshness_field": "none in response; cached explorer snapshot",
+      "completeness_tier": "B",
+      "completeness_label": "official_ranked_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "50 canonical pool identities observed",
+      "evidence": "bench/reference/pancakeswap-base-infinityBin-2026-12-03.json"
+    },
+    {
+      "provider": "pancakeswap",
+      "chain": "base",
+      "registry": "infinityCl",
+      "endpoint": "https://explorer.pancakeswap.com/api/cached/pools/list?protocols=infinityCl&chains=base&limit=100",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "id"
+      ],
+      "pagination": "cursor-based (startCursor/endCursor/hasNextPage); server caps one page at 50 rows",
+      "limits": "official explorer ranked subset ordered by tvlUSD",
+      "freshness_field": "none in response; cached explorer snapshot",
+      "completeness_tier": "B",
+      "completeness_label": "official_ranked_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "50 canonical pool identities observed",
+      "evidence": "bench/reference/pancakeswap-base-infinityCl-2026-12-03.json"
+    },
+    {
+      "provider": "pancakeswap",
+      "chain": "base",
+      "registry": "infinityStable",
+      "endpoint": "https://explorer.pancakeswap.com/api/cached/pools/list?protocols=infinityStable&chains=base&limit=100",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "id"
+      ],
+      "pagination": "cursor-based (startCursor/endCursor/hasNextPage); server caps one page at 50 rows",
+      "limits": "official explorer ranked subset ordered by tvlUSD",
+      "freshness_field": "none in response; cached explorer snapshot",
+      "completeness_tier": "B",
+      "completeness_label": "official_ranked_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "0 canonical pool identities observed",
+      "evidence": "bench/reference/pancakeswap-base-infinityStable-2026-12-03.json"
+    },
+    {
+      "provider": "pancakeswap",
+      "chain": "arbitrum",
+      "registry": "v2",
+      "endpoint": "https://explorer.pancakeswap.com/api/cached/pools/list?protocols=v2&chains=arbitrum&limit=100",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "id"
+      ],
+      "pagination": "cursor-based (startCursor/endCursor/hasNextPage); server caps one page at 50 rows",
+      "limits": "official explorer ranked subset ordered by tvlUSD",
+      "freshness_field": "none in response; cached explorer snapshot",
+      "completeness_tier": "B",
+      "completeness_label": "official_ranked_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "6 canonical pool identities observed",
+      "evidence": "bench/reference/pancakeswap-arbitrum-v2-2026-12-03.json"
+    },
+    {
+      "provider": "pancakeswap",
+      "chain": "arbitrum",
+      "registry": "v3",
+      "endpoint": "https://explorer.pancakeswap.com/api/cached/pools/list?protocols=v3&chains=arbitrum&limit=100",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "id"
+      ],
+      "pagination": "cursor-based (startCursor/endCursor/hasNextPage); server caps one page at 50 rows",
+      "limits": "official explorer ranked subset ordered by tvlUSD",
+      "freshness_field": "none in response; cached explorer snapshot",
+      "completeness_tier": "B",
+      "completeness_label": "official_ranked_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "41 canonical pool identities observed",
+      "evidence": "bench/reference/pancakeswap-arbitrum-v3-2026-12-03.json"
+    },
+    {
+      "provider": "pancakeswap",
+      "chain": "arbitrum",
+      "registry": "stable",
+      "endpoint": "https://explorer.pancakeswap.com/api/cached/pools/list?protocols=stable&chains=arbitrum&limit=100",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "id"
+      ],
+      "pagination": "cursor-based (startCursor/endCursor/hasNextPage); server caps one page at 50 rows",
+      "limits": "official explorer ranked subset ordered by tvlUSD",
+      "freshness_field": "none in response; cached explorer snapshot",
+      "completeness_tier": "B",
+      "completeness_label": "official_ranked_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "0 canonical pool identities observed",
+      "evidence": "bench/reference/pancakeswap-arbitrum-stable-2026-12-03.json"
+    },
+    {
+      "provider": "pancakeswap",
+      "chain": "arbitrum",
+      "registry": "infinityBin",
+      "endpoint": "https://explorer.pancakeswap.com/api/cached/pools/list?protocols=infinityBin&chains=arbitrum&limit=100",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "id"
+      ],
+      "pagination": "cursor-based (startCursor/endCursor/hasNextPage); server caps one page at 50 rows",
+      "limits": "official explorer ranked subset ordered by tvlUSD",
+      "freshness_field": "none in response; cached explorer snapshot",
+      "completeness_tier": "B",
+      "completeness_label": "official_ranked_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "0 canonical pool identities observed",
+      "evidence": "bench/reference/pancakeswap-arbitrum-infinityBin-2026-12-03.json"
+    },
+    {
+      "provider": "pancakeswap",
+      "chain": "arbitrum",
+      "registry": "infinityCl",
+      "endpoint": "https://explorer.pancakeswap.com/api/cached/pools/list?protocols=infinityCl&chains=arbitrum&limit=100",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "id"
+      ],
+      "pagination": "cursor-based (startCursor/endCursor/hasNextPage); server caps one page at 50 rows",
+      "limits": "official explorer ranked subset ordered by tvlUSD",
+      "freshness_field": "none in response; cached explorer snapshot",
+      "completeness_tier": "B",
+      "completeness_label": "official_ranked_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "0 canonical pool identities observed",
+      "evidence": "bench/reference/pancakeswap-arbitrum-infinityCl-2026-12-03.json"
+    },
+    {
+      "provider": "pancakeswap",
+      "chain": "arbitrum",
+      "registry": "infinityStable",
+      "endpoint": "https://explorer.pancakeswap.com/api/cached/pools/list?protocols=infinityStable&chains=arbitrum&limit=100",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "id"
+      ],
+      "pagination": "cursor-based (startCursor/endCursor/hasNextPage); server caps one page at 50 rows",
+      "limits": "official explorer ranked subset ordered by tvlUSD",
+      "freshness_field": "none in response; cached explorer snapshot",
+      "completeness_tier": "B",
+      "completeness_label": "official_ranked_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "0 canonical pool identities observed",
+      "evidence": "bench/reference/pancakeswap-arbitrum-infinityStable-2026-12-03.json"
+    },
+    {
+      "provider": "pancakeswap",
+      "chain": "zksync",
+      "registry": "v2",
+      "endpoint": "https://explorer.pancakeswap.com/api/cached/pools/list?protocols=v2&chains=zksync&limit=100",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "id"
+      ],
+      "pagination": "cursor-based (startCursor/endCursor/hasNextPage); server caps one page at 50 rows",
+      "limits": "official explorer ranked subset ordered by tvlUSD",
+      "freshness_field": "none in response; cached explorer snapshot",
+      "completeness_tier": "B",
+      "completeness_label": "official_ranked_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "1 canonical pool identities observed",
+      "evidence": "bench/reference/pancakeswap-zksync-v2-2026-12-03.json"
+    },
+    {
+      "provider": "pancakeswap",
+      "chain": "zksync",
+      "registry": "v3",
+      "endpoint": "https://explorer.pancakeswap.com/api/cached/pools/list?protocols=v3&chains=zksync&limit=100",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "id"
+      ],
+      "pagination": "cursor-based (startCursor/endCursor/hasNextPage); server caps one page at 50 rows",
+      "limits": "official explorer ranked subset ordered by tvlUSD",
+      "freshness_field": "none in response; cached explorer snapshot",
+      "completeness_tier": "B",
+      "completeness_label": "official_ranked_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "14 canonical pool identities observed",
+      "evidence": "bench/reference/pancakeswap-zksync-v3-2026-12-03.json"
+    },
+    {
+      "provider": "pancakeswap",
+      "chain": "zksync",
+      "registry": "stable",
+      "endpoint": "https://explorer.pancakeswap.com/api/cached/pools/list?protocols=stable&chains=zksync&limit=100",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "id"
+      ],
+      "pagination": "cursor-based (startCursor/endCursor/hasNextPage); server caps one page at 50 rows",
+      "limits": "official explorer ranked subset ordered by tvlUSD",
+      "freshness_field": "none in response; cached explorer snapshot",
+      "completeness_tier": "B",
+      "completeness_label": "official_ranked_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "0 canonical pool identities observed",
+      "evidence": "bench/reference/pancakeswap-zksync-stable-2026-12-03.json"
+    },
+    {
+      "provider": "pancakeswap",
+      "chain": "zksync",
+      "registry": "infinityBin",
+      "endpoint": "https://explorer.pancakeswap.com/api/cached/pools/list?protocols=infinityBin&chains=zksync&limit=100",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "id"
+      ],
+      "pagination": "cursor-based (startCursor/endCursor/hasNextPage); server caps one page at 50 rows",
+      "limits": "official explorer ranked subset ordered by tvlUSD",
+      "freshness_field": "none in response; cached explorer snapshot",
+      "completeness_tier": "B",
+      "completeness_label": "official_ranked_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "0 canonical pool identities observed",
+      "evidence": "bench/reference/pancakeswap-zksync-infinityBin-2026-12-03.json"
+    },
+    {
+      "provider": "pancakeswap",
+      "chain": "zksync",
+      "registry": "infinityCl",
+      "endpoint": "https://explorer.pancakeswap.com/api/cached/pools/list?protocols=infinityCl&chains=zksync&limit=100",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "id"
+      ],
+      "pagination": "cursor-based (startCursor/endCursor/hasNextPage); server caps one page at 50 rows",
+      "limits": "official explorer ranked subset ordered by tvlUSD",
+      "freshness_field": "none in response; cached explorer snapshot",
+      "completeness_tier": "B",
+      "completeness_label": "official_ranked_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "0 canonical pool identities observed",
+      "evidence": "bench/reference/pancakeswap-zksync-infinityCl-2026-12-03.json"
+    },
+    {
+      "provider": "pancakeswap",
+      "chain": "zksync",
+      "registry": "infinityStable",
+      "endpoint": "https://explorer.pancakeswap.com/api/cached/pools/list?protocols=infinityStable&chains=zksync&limit=100",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "id"
+      ],
+      "pagination": "cursor-based (startCursor/endCursor/hasNextPage); server caps one page at 50 rows",
+      "limits": "official explorer ranked subset ordered by tvlUSD",
+      "freshness_field": "none in response; cached explorer snapshot",
+      "completeness_tier": "B",
+      "completeness_label": "official_ranked_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "0 canonical pool identities observed",
+      "evidence": "bench/reference/pancakeswap-zksync-infinityStable-2026-12-03.json"
+    },
+    {
+      "provider": "pancakeswap",
+      "chain": "opbnb",
+      "registry": "v2",
+      "endpoint": "https://explorer.pancakeswap.com/api/cached/pools/list?protocols=v2&chains=opbnb&limit=100",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "id"
+      ],
+      "pagination": "cursor-based (startCursor/endCursor/hasNextPage); server caps one page at 50 rows",
+      "limits": "official explorer ranked subset ordered by tvlUSD",
+      "freshness_field": "none in response; cached explorer snapshot",
+      "completeness_tier": "B",
+      "completeness_label": "official_ranked_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "0 canonical pool identities observed",
+      "evidence": "bench/reference/pancakeswap-opbnb-v2-2026-12-03.json"
+    },
+    {
+      "provider": "pancakeswap",
+      "chain": "opbnb",
+      "registry": "v3",
+      "endpoint": "https://explorer.pancakeswap.com/api/cached/pools/list?protocols=v3&chains=opbnb&limit=100",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "id"
+      ],
+      "pagination": "cursor-based (startCursor/endCursor/hasNextPage); server caps one page at 50 rows",
+      "limits": "official explorer ranked subset ordered by tvlUSD",
+      "freshness_field": "none in response; cached explorer snapshot",
+      "completeness_tier": "B",
+      "completeness_label": "official_ranked_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "3 canonical pool identities observed",
+      "evidence": "bench/reference/pancakeswap-opbnb-v3-2026-12-03.json"
+    },
+    {
+      "provider": "pancakeswap",
+      "chain": "opbnb",
+      "registry": "stable",
+      "endpoint": "https://explorer.pancakeswap.com/api/cached/pools/list?protocols=stable&chains=opbnb&limit=100",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "id"
+      ],
+      "pagination": "cursor-based (startCursor/endCursor/hasNextPage); server caps one page at 50 rows",
+      "limits": "official explorer ranked subset ordered by tvlUSD",
+      "freshness_field": "none in response; cached explorer snapshot",
+      "completeness_tier": "B",
+      "completeness_label": "official_ranked_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "0 canonical pool identities observed",
+      "evidence": "bench/reference/pancakeswap-opbnb-stable-2026-12-03.json"
+    },
+    {
+      "provider": "pancakeswap",
+      "chain": "opbnb",
+      "registry": "infinityBin",
+      "endpoint": "https://explorer.pancakeswap.com/api/cached/pools/list?protocols=infinityBin&chains=opbnb&limit=100",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "id"
+      ],
+      "pagination": "cursor-based (startCursor/endCursor/hasNextPage); server caps one page at 50 rows",
+      "limits": "official explorer ranked subset ordered by tvlUSD",
+      "freshness_field": "none in response; cached explorer snapshot",
+      "completeness_tier": "B",
+      "completeness_label": "official_ranked_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "0 canonical pool identities observed",
+      "evidence": "bench/reference/pancakeswap-opbnb-infinityBin-2026-12-03.json"
+    },
+    {
+      "provider": "pancakeswap",
+      "chain": "opbnb",
+      "registry": "infinityCl",
+      "endpoint": "https://explorer.pancakeswap.com/api/cached/pools/list?protocols=infinityCl&chains=opbnb&limit=100",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "id"
+      ],
+      "pagination": "cursor-based (startCursor/endCursor/hasNextPage); server caps one page at 50 rows",
+      "limits": "official explorer ranked subset ordered by tvlUSD",
+      "freshness_field": "none in response; cached explorer snapshot",
+      "completeness_tier": "B",
+      "completeness_label": "official_ranked_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "0 canonical pool identities observed",
+      "evidence": "bench/reference/pancakeswap-opbnb-infinityCl-2026-12-03.json"
+    },
+    {
+      "provider": "pancakeswap",
+      "chain": "opbnb",
+      "registry": "infinityStable",
+      "endpoint": "https://explorer.pancakeswap.com/api/cached/pools/list?protocols=infinityStable&chains=opbnb&limit=100",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "id"
+      ],
+      "pagination": "cursor-based (startCursor/endCursor/hasNextPage); server caps one page at 50 rows",
+      "limits": "official explorer ranked subset ordered by tvlUSD",
+      "freshness_field": "none in response; cached explorer snapshot",
+      "completeness_tier": "B",
+      "completeness_label": "official_ranked_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "0 canonical pool identities observed",
+      "evidence": "bench/reference/pancakeswap-opbnb-infinityStable-2026-12-03.json"
+    },
+    {
+      "provider": "pancakeswap",
+      "chain": "linea",
+      "registry": "v2",
+      "endpoint": "https://explorer.pancakeswap.com/api/cached/pools/list?protocols=v2&chains=linea&limit=100",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "id"
+      ],
+      "pagination": "cursor-based (startCursor/endCursor/hasNextPage); server caps one page at 50 rows",
+      "limits": "official explorer ranked subset ordered by tvlUSD",
+      "freshness_field": "none in response; cached explorer snapshot",
+      "completeness_tier": "B",
+      "completeness_label": "official_ranked_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "0 canonical pool identities observed",
+      "evidence": "bench/reference/pancakeswap-linea-v2-2026-12-03.json"
+    },
+    {
+      "provider": "pancakeswap",
+      "chain": "linea",
+      "registry": "v3",
+      "endpoint": "https://explorer.pancakeswap.com/api/cached/pools/list?protocols=v3&chains=linea&limit=100",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "id"
+      ],
+      "pagination": "cursor-based (startCursor/endCursor/hasNextPage); server caps one page at 50 rows",
+      "limits": "official explorer ranked subset ordered by tvlUSD",
+      "freshness_field": "none in response; cached explorer snapshot",
+      "completeness_tier": "B",
+      "completeness_label": "official_ranked_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "12 canonical pool identities observed",
+      "evidence": "bench/reference/pancakeswap-linea-v3-2026-12-03.json"
+    },
+    {
+      "provider": "pancakeswap",
+      "chain": "linea",
+      "registry": "stable",
+      "endpoint": "https://explorer.pancakeswap.com/api/cached/pools/list?protocols=stable&chains=linea&limit=100",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "id"
+      ],
+      "pagination": "cursor-based (startCursor/endCursor/hasNextPage); server caps one page at 50 rows",
+      "limits": "official explorer ranked subset ordered by tvlUSD",
+      "freshness_field": "none in response; cached explorer snapshot",
+      "completeness_tier": "B",
+      "completeness_label": "official_ranked_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "0 canonical pool identities observed",
+      "evidence": "bench/reference/pancakeswap-linea-stable-2026-12-03.json"
+    },
+    {
+      "provider": "pancakeswap",
+      "chain": "linea",
+      "registry": "infinityBin",
+      "endpoint": "https://explorer.pancakeswap.com/api/cached/pools/list?protocols=infinityBin&chains=linea&limit=100",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "id"
+      ],
+      "pagination": "cursor-based (startCursor/endCursor/hasNextPage); server caps one page at 50 rows",
+      "limits": "official explorer ranked subset ordered by tvlUSD",
+      "freshness_field": "none in response; cached explorer snapshot",
+      "completeness_tier": "B",
+      "completeness_label": "official_ranked_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "0 canonical pool identities observed",
+      "evidence": "bench/reference/pancakeswap-linea-infinityBin-2026-12-03.json"
+    },
+    {
+      "provider": "pancakeswap",
+      "chain": "linea",
+      "registry": "infinityCl",
+      "endpoint": "https://explorer.pancakeswap.com/api/cached/pools/list?protocols=infinityCl&chains=linea&limit=100",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "id"
+      ],
+      "pagination": "cursor-based (startCursor/endCursor/hasNextPage); server caps one page at 50 rows",
+      "limits": "official explorer ranked subset ordered by tvlUSD",
+      "freshness_field": "none in response; cached explorer snapshot",
+      "completeness_tier": "B",
+      "completeness_label": "official_ranked_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "0 canonical pool identities observed",
+      "evidence": "bench/reference/pancakeswap-linea-infinityCl-2026-12-03.json"
+    },
+    {
+      "provider": "pancakeswap",
+      "chain": "linea",
+      "registry": "infinityStable",
+      "endpoint": "https://explorer.pancakeswap.com/api/cached/pools/list?protocols=infinityStable&chains=linea&limit=100",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "id"
+      ],
+      "pagination": "cursor-based (startCursor/endCursor/hasNextPage); server caps one page at 50 rows",
+      "limits": "official explorer ranked subset ordered by tvlUSD",
+      "freshness_field": "none in response; cached explorer snapshot",
+      "completeness_tier": "B",
+      "completeness_label": "official_ranked_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "0 canonical pool identities observed",
+      "evidence": "bench/reference/pancakeswap-linea-infinityStable-2026-12-03.json"
+    },
+    {
+      "provider": "pancakeswap",
+      "chain": "monad",
+      "registry": "v2",
+      "endpoint": "https://explorer.pancakeswap.com/api/cached/pools/list?protocols=v2&chains=monad&limit=100",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "id"
+      ],
+      "pagination": "cursor-based (startCursor/endCursor/hasNextPage); server caps one page at 50 rows",
+      "limits": "official explorer ranked subset ordered by tvlUSD",
+      "freshness_field": "none in response; cached explorer snapshot",
+      "completeness_tier": "B",
+      "completeness_label": "official_ranked_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "0 canonical pool identities observed",
+      "evidence": "bench/reference/pancakeswap-monad-v2-2026-12-03.json"
+    },
+    {
+      "provider": "pancakeswap",
+      "chain": "monad",
+      "registry": "v3",
+      "endpoint": "https://explorer.pancakeswap.com/api/cached/pools/list?protocols=v3&chains=monad&limit=100",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "id"
+      ],
+      "pagination": "cursor-based (startCursor/endCursor/hasNextPage); server caps one page at 50 rows",
+      "limits": "official explorer ranked subset ordered by tvlUSD",
+      "freshness_field": "none in response; cached explorer snapshot",
+      "completeness_tier": "B",
+      "completeness_label": "official_ranked_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "31 canonical pool identities observed",
+      "evidence": "bench/reference/pancakeswap-monad-v3-2026-12-03.json"
+    },
+    {
+      "provider": "pancakeswap",
+      "chain": "monad",
+      "registry": "stable",
+      "endpoint": "https://explorer.pancakeswap.com/api/cached/pools/list?protocols=stable&chains=monad&limit=100",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "id"
+      ],
+      "pagination": "cursor-based (startCursor/endCursor/hasNextPage); server caps one page at 50 rows",
+      "limits": "official explorer ranked subset ordered by tvlUSD",
+      "freshness_field": "none in response; cached explorer snapshot",
+      "completeness_tier": "B",
+      "completeness_label": "official_ranked_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "0 canonical pool identities observed",
+      "evidence": "bench/reference/pancakeswap-monad-stable-2026-12-03.json"
+    },
+    {
+      "provider": "pancakeswap",
+      "chain": "monad",
+      "registry": "infinityBin",
+      "endpoint": "https://explorer.pancakeswap.com/api/cached/pools/list?protocols=infinityBin&chains=monad&limit=100",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "id"
+      ],
+      "pagination": "cursor-based (startCursor/endCursor/hasNextPage); server caps one page at 50 rows",
+      "limits": "official explorer ranked subset ordered by tvlUSD",
+      "freshness_field": "none in response; cached explorer snapshot",
+      "completeness_tier": "B",
+      "completeness_label": "official_ranked_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "0 canonical pool identities observed",
+      "evidence": "bench/reference/pancakeswap-monad-infinityBin-2026-12-03.json"
+    },
+    {
+      "provider": "pancakeswap",
+      "chain": "monad",
+      "registry": "infinityCl",
+      "endpoint": "https://explorer.pancakeswap.com/api/cached/pools/list?protocols=infinityCl&chains=monad&limit=100",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "id"
+      ],
+      "pagination": "cursor-based (startCursor/endCursor/hasNextPage); server caps one page at 50 rows",
+      "limits": "official explorer ranked subset ordered by tvlUSD",
+      "freshness_field": "none in response; cached explorer snapshot",
+      "completeness_tier": "B",
+      "completeness_label": "official_ranked_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "0 canonical pool identities observed",
+      "evidence": "bench/reference/pancakeswap-monad-infinityCl-2026-12-03.json"
+    },
+    {
+      "provider": "pancakeswap",
+      "chain": "monad",
+      "registry": "infinityStable",
+      "endpoint": "https://explorer.pancakeswap.com/api/cached/pools/list?protocols=infinityStable&chains=monad&limit=100",
+      "verification_status": "verified",
+      "http_status": 200,
+      "identity_fields": [
+        "id"
+      ],
+      "pagination": "cursor-based (startCursor/endCursor/hasNextPage); server caps one page at 50 rows",
+      "limits": "official explorer ranked subset ordered by tvlUSD",
+      "freshness_field": "none in response; cached explorer snapshot",
+      "completeness_tier": "B",
+      "completeness_label": "official_ranked_subset",
+      "observed_at": "2026-12-03T09:59:34Z",
+      "notes": "0 canonical pool identities observed",
+      "evidence": "bench/reference/pancakeswap-monad-infinityStable-2026-12-03.json"
+    }
+  ]
+}

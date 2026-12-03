@@ -1,0 +1,67 @@
+{
+  "tier": "B",
+  "completeness": "official_registry_subset",
+  "observed_at": "2026-12-03T09:59:34Z",
+  "source": "https://api.curve.finance/api/getPools/ethereum/crypto",
+  "identity_fields": [
+    "address"
+  ],
+  "pools": [
+    {
+      "chain_id": 1,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xD51a44d3FaE010294C616388b506AcdA1bfAAE46",
+      "tvl_usd": 8175373.853690303,
+      "family": "curve"
+    },
+    {
+      "chain_id": 1,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x9838eCcC42659FA8AA7daF2aD134b53984c9427b",
+      "tvl_usd": 120.36232008351054,
+      "family": "curve"
+    },
+    {
+      "chain_id": 1,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x98a7F18d4E56Cfe84E3D081B40001B3d5bD3eB8B",
+      "tvl_usd": 4222148.994488926,
+      "family": "curve"
+    },
+    {
+      "chain_id": 1,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xE84f5b1582BA325fDf9cE6B0c1F087ccfC924e54",
+      "tvl_usd": 617.3877309111599,
+      "family": "curve"
+    },
+    {
+      "chain_id": 1,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xB576491F1E6e5E62f1d8F26062Ee822B40B0E0d4",
+      "tvl_usd": 3459060.595329021,
+      "family": "curve"
+    },
+    {
+      "chain_id": 1,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xAdCFcf9894335dC340f6Cd182aFA45999F45Fc44",
+      "tvl_usd": 764.2700058746138,
+      "family": "curve"
+    },
+    {
+      "chain_id": 1,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x98638FAcf9a3865cd033F36548713183f6996122",
+      "tvl_usd": 666.3370293751858,
+      "family": "curve"
+    },
+    {
+      "chain_id": 1,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x752eBeb79963cf0732E9c0fec72a49FD1DEfAEAC",
+      "tvl_usd": 320344.24598090275,
+      "family": "curve"
+    }
+  ]
+}

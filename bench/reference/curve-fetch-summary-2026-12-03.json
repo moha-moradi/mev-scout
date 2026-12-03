@@ -1,0 +1,156 @@
+[
+  {
+    "chain": "ethereum",
+    "chainId": 1,
+    "registry": "main",
+    "url": "https://api.curve.finance/api/getPools/ethereum/main",
+    "status": 200,
+    "pools": 49,
+    "generatedTimeMs": 1796291878988,
+    "out": "bench/reference/curve-ethereum-main-2026-12-03.json",
+    "uniquePools": 49
+  },
+  {
+    "chain": "ethereum",
+    "chainId": 1,
+    "registry": "crypto",
+    "url": "https://api.curve.finance/api/getPools/ethereum/crypto",
+    "status": 200,
+    "pools": 8,
+    "generatedTimeMs": 1796291717659,
+    "out": "bench/reference/curve-ethereum-crypto-2026-12-03.json",
+    "uniquePools": 8
+  },
+  {
+    "chain": "bsc",
+    "chainId": 56,
+    "registry": "main",
+    "url": "https://api.curve.finance/api/getPools/bsc/main",
+    "status": 200,
+    "pools": 0,
+    "generatedTimeMs": 1796291684459,
+    "out": "bench/reference/curve-bsc-main-2026-12-03.json",
+    "uniquePools": 0
+  },
+  {
+    "chain": "bsc",
+    "chainId": 56,
+    "registry": "crypto",
+    "url": "https://api.curve.finance/api/getPools/bsc/crypto",
+    "status": 200,
+    "pools": 0,
+    "generatedTimeMs": 1796291923446,
+    "out": "bench/reference/curve-bsc-crypto-2026-12-03.json",
+    "uniquePools": 0
+  },
+  {
+    "chain": "polygon",
+    "chainId": 137,
+    "registry": "main",
+    "url": "https://api.curve.finance/api/getPools/polygon/main",
+    "status": 200,
+    "pools": 2,
+    "generatedTimeMs": 1796291625263,
+    "out": "bench/reference/curve-polygon-main-2026-12-03.json",
+    "uniquePools": 2
+  },
+  {
+    "chain": "polygon",
+    "chainId": 137,
+    "registry": "crypto",
+    "url": "https://api.curve.finance/api/getPools/polygon/crypto",
+    "status": 200,
+    "pools": 4,
+    "generatedTimeMs": 1796291857808,
+    "out": "bench/reference/curve-polygon-crypto-2026-12-03.json",
+    "uniquePools": 4
+  },
+  {
+    "chain": "avalanche",
+    "chainId": 43114,
+    "registry": "main",
+    "url": "https://api.curve.finance/api/getPools/avalanche/main",
+    "status": 200,
+    "pools": 5,
+    "generatedTimeMs": 1796291847930,
+    "out": "bench/reference/curve-avalanche-main-2026-12-03.json",
+    "uniquePools": 5
+  },
+  {
+    "chain": "avalanche",
+    "chainId": 43114,
+    "registry": "crypto",
+    "url": "https://api.curve.finance/api/getPools/avalanche/crypto",
+    "status": 200,
+    "pools": 2,
+    "generatedTimeMs": 1796291919039,
+    "out": "bench/reference/curve-avalanche-crypto-2026-12-03.json",
+    "uniquePools": 2
+  },
+  {
+    "chain": "arbitrum",
+    "chainId": 42161,
+    "registry": "main",
+    "url": "https://api.curve.finance/api/getPools/arbitrum/main",
+    "status": 200,
+    "pools": 5,
+    "generatedTimeMs": 1796291787958,
+    "out": "bench/reference/curve-arbitrum-main-2026-12-03.json",
+    "uniquePools": 5
+  },
+  {
+    "chain": "arbitrum",
+    "chainId": 42161,
+    "registry": "crypto",
+    "url": "https://api.curve.finance/api/getPools/arbitrum/crypto",
+    "status": 200,
+    "pools": 2,
+    "generatedTimeMs": 1796291992213,
+    "out": "bench/reference/curve-arbitrum-crypto-2026-12-03.json",
+    "uniquePools": 2
+  },
+  {
+    "chain": "base",
+    "chainId": 8453,
+    "registry": "main",
+    "url": "https://api.curve.finance/api/getPools/base/main",
+    "status": 200,
+    "pools": 0,
+    "generatedTimeMs": 1796291707010,
+    "out": "bench/reference/curve-base-main-2026-12-03.json",
+    "uniquePools": 0
+  },
+  {
+    "chain": "base",
+    "chainId": 8453,
+    "registry": "crypto",
+    "url": "https://api.curve.finance/api/getPools/base/crypto",
+    "status": 200,
+    "pools": 0,
+    "generatedTimeMs": 1796291997216,
+    "out": "bench/reference/curve-base-crypto-2026-12-03.json",
+    "uniquePools": 0
+  },
+  {
+    "chain": "optimism",
+    "chainId": 10,
+    "registry": "main",
+    "url": "https://api.curve.finance/api/getPools/optimism/main",
+    "status": 200,
+    "pools": 4,
+    "generatedTimeMs": 1796291915923,
+    "out": "bench/reference/curve-optimism-main-2026-12-03.json",
+    "uniquePools": 4
+  },
+  {
+    "chain": "optimism",
+    "chainId": 10,
+    "registry": "crypto",
+    "url": "https://api.curve.finance/api/getPools/optimism/crypto",
+    "status": 200,
+    "pools": 0,
+    "generatedTimeMs": 1796291977142,
+    "out": "bench/reference/curve-optimism-crypto-2026-12-03.json",
+    "uniquePools": 0
+  }
+]

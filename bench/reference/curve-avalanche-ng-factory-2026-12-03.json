@@ -1,0 +1,511 @@
+{
+  "tier": "A",
+  "completeness": "canonical_registry_list_snapshot_reprobe",
+  "observed_at": "2026-12-03T09:59:34Z",
+  "source_rpc": "https://api.avax.network/ext/bc/C/rpc",
+  "scope": {
+    "chain_id": 43114,
+    "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+    "frozen_head": 102074877,
+    "pool_count": 55,
+    "first_creation_block": 38813389,
+    "method": "pool_count() + pool_list(uint256) at the frozen head (re-probe; creation logs not rescanned)"
+  },
+  "pools": [
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xd8001ce95a13168aa4f7d70b5298962b7cadf6dd",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 0
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x854ec4ede802e1205802c2bd2c08a43f778fc9a6",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 1
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x28f209844029755fc563c1bd4fd21f42dc7ce0e4",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 2
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x6897a14d6093fd4e5e403b9b8729768e8418f88e",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 3
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x0cb950575fa92bc74164de98ea1dc069ab23e590",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 4
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xadd3457632f2eaf21cb29ca8806297e199029135",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 5
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x46fbbf79c7616891e9fe054161a07ac2681bf2d8",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 6
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x84d64037336de7814acd565bcf42d7f0a288e8fb",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 7
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x4696f5123a58cf09cb5e142376fd1d2b0b86c0ec",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 8
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x9f4d521f28055f489ab4d6c65a0cd472f3a72bae",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 9
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xf319d547cb0cae144c6745b7ca2b9c9b1da9eaff",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 10
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xb7bacf5b5ac719e9a2b88c5e192ba2955a446c38",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 11
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x4b3ef671ebb74fa057b77e2e3e1bed6e251d4b73",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 12
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x12756328f321072e565132d16c80d07c7da975cf",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 13
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xca782fdbff0c9c791a5997f60d978a6b1ad6c372",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 14
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x196d64630aecbbe2ebde756bfe9501868eaf3942",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 15
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xea58b1bb61e9d9f66b744d08d5a18cb781f0bb0a",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 16
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x939a5a400fc47ac5ca9dfc3c3008d77200b56964",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 17
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xcd4e41382940f46c2ba7291364b43fda0f5c2b02",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 18
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xe0216ce4a0c2d25794bb5bc1e5c735ca63d3abaa",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 19
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x35ef1f016d7ec876d8042bc95397acc55ab219ad",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 20
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xaebddadb5b844fcf069d04ac838dd9860de9807e",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 21
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xb0847b7ae5b7a6268ab0d54610e90bba871158e1",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 22
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x25955244e2a95babeed5ed5f3d73afa4b23f99c9",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 23
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xcf24cdf66fb57169880240bf761457910b9498ed",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 24
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xda6e0302801690890ad61c749bf09c3685543697",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 25
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x7b2189fb0e0c94c47836c2361a8c1b5edfacdd59",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 26
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x5225010a0ae133b357861782b0b865a48471b2c5",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 27
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xa70af99bff6b168327f9d1480e29173e757c7904",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 28
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x62c949ee985b125ff2d7ddcf4fe7aecb0a040e2a",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 29
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x864490cf55dc2dee3f0ca4d06f5f80b2bb154a03",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 30
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xa9d7d3d7e68a0cae89fb33c736199172f405c8d3",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 31
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x50b20884eaeccb4ee00872fa51c49e196f1f8ab5",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 32
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x8f73bcc89a207e7c34aecb2d1698cfe08696e9c0",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 33
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x4e8b87931ea06376546b2bfb45d168d63c421947",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 34
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xcfde19f1a09206bb024f5c4bf61c40670fdff449",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 35
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x6dc1d18b77acb197687778c05dda20513244f30d",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 36
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xd8766ce6fe619f3c41ccef22e4c2dc37fdb23374",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 37
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x5ee42b2ff79cec376deb33fd4b855ec6569c6c6c",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 38
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x6eb3605c2e7c5a53dc12ccbd5c3d3c633d2abe3a",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 39
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x46dcae44a3c3ef0982e75cd50939f6cd30db9004",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 40
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x3165fbc056036ad3bc38ddf39f1764220a0e562a",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 41
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x5132b719c74107e6152a0affb4b66949f7d735a9",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 42
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xafa665819403bebef845aa1a4d45327f4d66a44e",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 43
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x54138e8b40df7c3639e6a044dc57173eb830b972",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 44
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xf8cd2b492bfdf2a95512174cb96685e41cc06767",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 45
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x0604aa49f8d1ca34ad6dc934bb5e369767e509d4",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 46
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x6a6b04be8b880fcd41c7e23f0a668dc15a2f0d25",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 47
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xcaa5338c5e5464fb176340e1e96d9acfc3d74a76",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 48
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x9dfde1b4d9950b793accb951d243eafd33d117d2",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 49
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xbb2a7485490eb3ec8c2f34cf798a2b2c1f17b30b",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 50
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x597803b877deb663c1eb9eadfa125201bbf0e0e9",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 51
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x628350e16b665e0caa9bc8edbbbe0db31efb3bdc",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 52
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xc2e5e6eddca0f09529bd26733bf9bedd4186f2ef",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 53
+    },
+    {
+      "chain_id": 43114,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x501489231c23ff9bcda32683fa304c92228b7db1",
+      "family": "curve",
+      "protocol": "curve_ng",
+      "factory": "0x1764ee18e8B3ccA4787249Ceb249356192594585",
+      "factory_index": 54
+    }
+  ]
+}

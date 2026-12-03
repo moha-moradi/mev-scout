@@ -1,0 +1,39 @@
+{
+  "tier": "B",
+  "completeness": "official_registry_subset",
+  "observed_at": "2026-12-03T09:59:34Z",
+  "source": "https://api.curve.finance/api/getPools/polygon/crypto",
+  "identity_fields": [
+    "address"
+  ],
+  "pools": [
+    {
+      "chain_id": 137,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x92215849c439E1f8612b6646060B4E3E5ef822cC",
+      "tvl_usd": 1572208.7973929013,
+      "family": "curve"
+    },
+    {
+      "chain_id": 137,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xB446BF7b8D6D4276d0c75eC0e3ee8dD7Fe15783A",
+      "tvl_usd": 14032.552589094921,
+      "family": "curve"
+    },
+    {
+      "chain_id": 137,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x751B1e21756bDbc307CBcC5085c042a0e9AaEf36",
+      "tvl_usd": 68124.86318988209,
+      "family": "curve"
+    },
+    {
+      "chain_id": 137,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x9b3d675FDbe6a0935E8B7d1941bc6f78253549B7",
+      "tvl_usd": 5.177672701382933,
+      "family": "curve"
+    }
+  ]
+}

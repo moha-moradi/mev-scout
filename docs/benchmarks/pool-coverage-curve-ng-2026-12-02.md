@@ -7,6 +7,7 @@
 - **Chain:** Avalanche C-Chain (`43114`)
 - **Factory:** `0x1764ee18e8B3ccA4787249Ceb249356192594585`
 - **Frozen head:** `101993299`
+- **2026-12-03 re-probe:** registry continuity 55/55 at head `102074877`; the production harness remained `exhaustive` with 0 errors (`bench/reference/curve-avalanche-ng-reprobe-2026-12-03.json`, `bench/reference/curve-ng-enumeration-coverage-2026-12-03.json`). This re-probe did not rescan creation logs or `coins()`.
 
 ## Result
 

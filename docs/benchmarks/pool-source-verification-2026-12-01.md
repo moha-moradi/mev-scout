@@ -1,5 +1,9 @@
 # Pool source verification — 2026-12-01
 
+> Re-probed on 2026-12-03: see `pool-source-verification-2026-12-03.md`. The
+> 14 Curve endpoints stayed at 81 pools; the 48 PancakeSwap endpoints returned
+> 559 first-page rows (up from 553), and Curve NG stayed 55/55.
+
 Update to `pool-source-verification-2026-11-29.md`. Same method: official
 endpoints probed keyless at no more than 2.5 requests/second; an endpoint is
 **verified** only when the live response succeeded and exposed canonical pool
