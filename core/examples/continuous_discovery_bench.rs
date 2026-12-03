@@ -1,6 +1,7 @@
 #[path = "common/bench_process_metrics.rs"]
 mod bench_process_metrics;
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::time::{Duration, Instant};
 
@@ -34,7 +35,11 @@ struct Tick {
     elapsed_ms: u128,
     cpu_time_ms: Option<u128>,
     peak_heap_delta_bytes: usize,
-    incomplete_windows: usize,
+    /// Cumulative count of non-complete scan windows observed after this tick.
+    /// This is a running gauge, not a per-tick delta.
+    incomplete_windows_total: usize,
+    /// Counts by `scan_window.state` observed after this tick.
+    window_states: BTreeMap<String, usize>,
 }
 
 #[derive(Debug, Serialize)]
@@ -58,7 +63,12 @@ struct Report {
     pools: usize,
     p50_latency_ms: u128,
     p99_latency_ms: u128,
-    incomplete_windows: usize,
+    /// Non-complete scan windows at the end of the run.
+    incomplete_windows_final: usize,
+    /// Largest cumulative non-complete count observed during the run.
+    incomplete_windows_max: usize,
+    /// `scan_window.state` counts at the end of the run.
+    window_states_final: BTreeMap<String, usize>,
     total_cpu_time_ms: Option<u128>,
     peak_heap_delta_bytes: usize,
     observed_gap_blocks: u64,
@@ -188,11 +198,26 @@ async fn run(args: Args) -> Result<()> {
             .map(|(before, after)| after.saturating_sub(before));
         let peak_heap_delta_bytes = bench_process_metrics::peak_delta_bytes();
         let store = SqliteStore::open_read_only_with_chain_id(&db, args.chain.chain_id())?;
-        let incomplete_windows = {
+        let (incomplete_windows_total, window_states) = {
             let conn = store.raw_connection_for_test();
-            let mut stmt =
-                conn.prepare("SELECT COUNT(*) FROM scan_window WHERE state <> 'complete'")?;
-            stmt.query_row([], |row| row.get::<_, i64>(0))? as usize
+            let mut stmt = conn
+                .prepare("SELECT state, COUNT(*) FROM scan_window GROUP BY state ORDER BY state")?;
+            let rows = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)? as usize,
+                ))
+            })?;
+            let mut states = BTreeMap::new();
+            let mut incomplete = 0usize;
+            for row in rows {
+                let (state, count) = row?;
+                if state != "complete" {
+                    incomplete += count;
+                }
+                states.insert(state, count);
+            }
+            (incomplete, states)
         };
         let tick_index = ticks.len();
         ticks.push(Tick {
@@ -203,12 +228,14 @@ async fn run(args: Args) -> Result<()> {
             elapsed_ms,
             cpu_time_ms,
             peak_heap_delta_bytes,
-            incomplete_windows,
+            incomplete_windows_total,
+            window_states,
         });
-        if let Some(gap) = head_gaps
+        // A successful tick scans `from..=head` from the previous head, so it
+        // covers every still-pending head gap in one pass.
+        for gap in head_gaps
             .iter_mut()
-            .rev()
-            .find(|gap| gap.recovering_tick.is_none())
+            .filter(|gap| gap.recovering_tick.is_none())
         {
             gap.recovering_tick = Some(tick_index);
             gap.recovery_ms = Some(start.elapsed().as_millis() - gap.detected_at_ms);
@@ -233,6 +260,19 @@ async fn run(args: Args) -> Result<()> {
         .map(|tick| tick.peak_heap_delta_bytes)
         .max()
         .unwrap_or(0);
+    let incomplete_windows_final = ticks
+        .last()
+        .map(|tick| tick.incomplete_windows_total)
+        .unwrap_or(0);
+    let incomplete_windows_max = ticks
+        .iter()
+        .map(|tick| tick.incomplete_windows_total)
+        .max()
+        .unwrap_or(0);
+    let window_states_final = ticks
+        .last()
+        .map(|tick| tick.window_states.clone())
+        .unwrap_or_default();
     let report = Report {
         chain_id: args.chain.chain_id(),
         duration_ms: start.elapsed().as_millis(),
@@ -242,7 +282,9 @@ async fn run(args: Args) -> Result<()> {
         pools: ticks.iter().map(|tick| tick.pools).sum(),
         p50_latency_ms: percentile(&latencies, 0.50),
         p99_latency_ms: percentile(&latencies, 0.99),
-        incomplete_windows: ticks.iter().map(|tick| tick.incomplete_windows).sum(),
+        incomplete_windows_final,
+        incomplete_windows_max,
+        window_states_final,
         total_cpu_time_ms,
         peak_heap_delta_bytes,
         observed_gap_blocks,
