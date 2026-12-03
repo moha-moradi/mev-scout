@@ -5,7 +5,13 @@
  * `allPairs(last_index)` enumeration; this script re-derives the same windows
  * from the emitted creation events and compares the two address sets.
  *
- * Usage: node bench/reference/fetch_creation_events_2026_12_03.mjs [YYYY-MM-DD]
+ * Usage:
+ *   node bench/reference/fetch_creation_events_2026_12_03.mjs [YYYY-MM-DD]
+ *   node bench/reference/fetch_creation_events_2026_12_03.mjs [YYYY-MM-DD] \
+ *     --reference <windows.json> --out <events.json>
+ *
+ * When a reference window carries a `factory` field it is used directly;
+ * otherwise the original three-window name map is used.
  */
 
 import { readFile, writeFile } from "node:fs/promises";
@@ -14,10 +20,18 @@ import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "../..");
-const DATE = process.argv[2] ?? "2026-12-03";
-const REFERENCE = path.join(
-  HERE,
-  "avalanche-creation-windows-2026-12-02.json",
+const cliArgs = process.argv.slice(2);
+const DATE =
+  cliArgs.find((arg) => /^\d{4}-\d{2}-\d{2}$/.test(arg)) ?? "2026-12-03";
+const flagValue = (name, fallback) => {
+  const index = cliArgs.indexOf(name);
+  return index >= 0 && cliArgs[index + 1] ? cliArgs[index + 1] : fallback;
+};
+const REFERENCE = path.resolve(
+  flagValue("--reference", path.join(HERE, "avalanche-creation-windows-2026-12-02.json")),
+);
+const OUT = path.resolve(
+  flagValue("--out", path.join(HERE, `avalanche-creation-events-${DATE}.json`)),
 );
 const RPC = "https://avalanche-c-chain-rpc.publicnode.com";
 
@@ -124,7 +138,7 @@ async function main() {
 
   const windows = [];
   for (const window of reference.scope.windows) {
-    const factory = factoryByWindow[window.name];
+    const factory = window.factory ?? factoryByWindow[window.name];
     if (!factory) {
       throw new Error(`no factory mapping for window ${window.name}`);
     }
@@ -179,7 +193,7 @@ async function main() {
     },
   };
 
-  const out = path.join(HERE, `avalanche-creation-events-${DATE}.json`);
+  const out = OUT;
   await writeJson(out, output);
   console.log(
     JSON.stringify(

@@ -1,0 +1,277 @@
+{
+  "generated_at": "2026-12-03T11:58:22Z",
+  "source_rpc": "https://avalanche-c-chain-rpc.publicnode.com",
+  "event_signature": "PairCreated(address,address,address,uint256)",
+  "topic0": "0x0d3648bd0f6ba80134a33ba9275ac585d9d315f0ad8355cddefde31afa28d0e9",
+  "reference": "bench/reference/avalanche-creation-windows-expanded-2026-12-03.json",
+  "scope": {
+    "chain_id": 43114,
+    "factories": [
+      "0x9Ad6C38BE94206cA50bb0d90783181662f0Cfa10",
+      "0xefa94DE7a4656D787667C749f7E1223D71E9FD88"
+    ],
+    "windows": [
+      {
+        "name": "lfj-v1-100992500",
+        "factory": "0x9Ad6C38BE94206cA50bb0d90783181662f0Cfa10",
+        "from_block": 100992500,
+        "to_block": 100992900
+      },
+      {
+        "name": "pangolin-v2-96349349",
+        "factory": "0xefa94DE7a4656D787667C749f7E1223D71E9FD88",
+        "from_block": 96349349,
+        "to_block": 96349351
+      },
+      {
+        "name": "lfj-v1-100957390",
+        "factory": "0x9Ad6C38BE94206cA50bb0d90783181662f0Cfa10",
+        "from_block": 100957390,
+        "to_block": 100957430
+      },
+      {
+        "name": "lfj-v1-92476640",
+        "factory": "0x9Ad6C38BE94206cA50bb0d90783181662f0Cfa10",
+        "from_block": 92476640,
+        "to_block": 92476880
+      }
+    ],
+    "derivation": "Complete PairCreated log enumeration per window across the configured V2 factories; each factory emits exactly one PairCreated per pair and the scanned windows contain no other creation events.",
+    "frozen_head": 102083000
+  },
+  "windows": [
+    {
+      "name": "lfj-v1-100992500",
+      "factory": "0x9Ad6C38BE94206cA50bb0d90783181662f0Cfa10",
+      "from_block": 100992500,
+      "to_block": 100992900,
+      "event_count": 9,
+      "events": [
+        {
+          "block_number": 100992504,
+          "block_hash": "0x9018b370bfdc33e96ba5b4a207c2c3c369f0eadcc83f94a8f5eb5527fd13e4b4",
+          "tx_hash": "0xd3f53e55505af506da8d7c457307971f23b1e129a1e1f44d8166c989cc9b1208",
+          "log_index": 7,
+          "pair": "0x618012133754c9349b15a75fb35e9b3d7f2008e0",
+          "token0": "0x49d5c2bdffac6ce2bfdb6640f4f80f226bc10bab",
+          "token1": "0x82b1358655af92d383dcc7cf79bab61c8a9a7f29"
+        },
+        {
+          "block_number": 100992555,
+          "block_hash": "0xe61cec273b2c80db948cde47cf796746526040d351571ef70c9956629fa4f732",
+          "tx_hash": "0x191a76aeaaabe2a0e17d90ac5428d967f95fa5516938822665e36ba5e7e057cd",
+          "log_index": 1,
+          "pair": "0x9c90c4435cdca9666f10816cd41dab01e2d45385",
+          "token0": "0x82b1358655af92d383dcc7cf79bab61c8a9a7f29",
+          "token1": "0xb31f66aa3c1e785363f0875a1b74e27b85fd66c7"
+        },
+        {
+          "block_number": 100992603,
+          "block_hash": "0xf70477a144cc28b4a3c85df90eb7116b3e76f303f2c99ef38178068ca12a7431",
+          "tx_hash": "0xa32d4b1a31293ae5788606cc6ed521164a7b91e82ca7dcdbb1b3b4cf75b149f8",
+          "log_index": 2,
+          "pair": "0xae19da90b9c985c562d9d6acbebf3573ca729a51",
+          "token0": "0x82b1358655af92d383dcc7cf79bab61c8a9a7f29",
+          "token1": "0x9702230a8ea53601f5cd2dc00fdbc13d4df4a8c7"
+        },
+        {
+          "block_number": 100992650,
+          "block_hash": "0x546d8137b46d81ccce1ed22026cc0f8f2ec5522da7c43d2827386fc9847998c2",
+          "tx_hash": "0xafd04489fd32394765d0c3f9e27091b0633bef917004f22d439dea6cdaccd621",
+          "log_index": 0,
+          "pair": "0xd55e41a684d7b87e6a7e66e538415103116a94fe",
+          "token0": "0x82b1358655af92d383dcc7cf79bab61c8a9a7f29",
+          "token1": "0xa7d7079b0fead91f3e65f86e8915cb59c1a4c664"
+        },
+        {
+          "block_number": 100992685,
+          "block_hash": "0x4b72d9d38acfe19981e3121efe42b1a18582f1f9beddad7a0b5e0921bbb7f474",
+          "tx_hash": "0x185a39fa76c054ee1246e6a2595342c9911da45a1a948de4e29525821198fbcc",
+          "log_index": 10,
+          "pair": "0x4214ead6857f036e7c0e140e0f4615a973fb0eaf",
+          "token0": "0x00000000efe302beaa2b3e6e1b18d08d69a9012a",
+          "token1": "0x82b1358655af92d383dcc7cf79bab61c8a9a7f29"
+        },
+        {
+          "block_number": 100992733,
+          "block_hash": "0xa271c37d7a50148268a1a04cef32405c340aeb963a70b0819914cc22d3585f31",
+          "tx_hash": "0xe4d6ab9af59639ca69cd7949094db2aeada30877c5428d25be1c21a57d8bbb56",
+          "log_index": 3,
+          "pair": "0x809624c69dcbd1879bbb107f3d3b789a96384286",
+          "token0": "0x5d3a1ff2b6bab83b63cd9ad0787074081a52ef34",
+          "token1": "0x82b1358655af92d383dcc7cf79bab61c8a9a7f29"
+        },
+        {
+          "block_number": 100992779,
+          "block_hash": "0xfb0fb065808b729b912c9d179b3d7e9d40d136e3122efea726e392554bfa7514",
+          "tx_hash": "0x9d466cc034242f3de9103c3771331453c3ee5a1e120e27b2258a3de7e5a12c61",
+          "log_index": 0,
+          "pair": "0x0379e7ef252daf47dd56e9b3b4fae8247a824970",
+          "token0": "0x82b1358655af92d383dcc7cf79bab61c8a9a7f29",
+          "token1": "0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e"
+        },
+        {
+          "block_number": 100992844,
+          "block_hash": "0xd00653c7cd85d59b832cc7fffee5926b9b7548d67afc0c20647b4cc5e61cfbab",
+          "tx_hash": "0x88eba66c7eb757d0ad9dd3f87075d8d665b4d65bd4068c7dc7e5ceb46b91e950",
+          "log_index": 0,
+          "pair": "0xb25f79a1b8ba48bece58c2e41482d76d451f5598",
+          "token0": "0x152b9d0fdc40c096757f570a51e494bd4b943e50",
+          "token1": "0x82b1358655af92d383dcc7cf79bab61c8a9a7f29"
+        },
+        {
+          "block_number": 100992889,
+          "block_hash": "0x23ca2d89222f806b33582bc024a319b3405136ab873cb02b030827b521914b4c",
+          "tx_hash": "0xa0171a2c3bfdcbdfa02d799f823becb71c1546aaae5c6991690ade0abced27f1",
+          "log_index": 3,
+          "pair": "0x5cc6ca2fc2916d53075b60b98df55d7de9141c39",
+          "token0": "0x50b7545627a5162f82a992c33b87adc75187b218",
+          "token1": "0x82b1358655af92d383dcc7cf79bab61c8a9a7f29"
+        }
+      ]
+    },
+    {
+      "name": "pangolin-v2-96349349",
+      "factory": "0xefa94DE7a4656D787667C749f7E1223D71E9FD88",
+      "from_block": 96349349,
+      "to_block": 96349351,
+      "event_count": 6,
+      "events": [
+        {
+          "block_number": 96349350,
+          "block_hash": "0x3f3a5480868a205e9300605403448010beb18e8847bd151c07b33879b525cac9",
+          "tx_hash": "0x480c554e42bfc7d17785b6ffc31d08b26137429046a8003160e08774bd65bf3c",
+          "log_index": 2,
+          "pair": "0x09a3e014c4c8f3e1d0d7254e6095f5d78a6a399f",
+          "token0": "0x9da8ba3963c0220fe1ea48402fcfaeda4824efce",
+          "token1": "0xc7198437980c041c805a1edcba50c1ce5db95118"
+        },
+        {
+          "block_number": 96349350,
+          "block_hash": "0x3f3a5480868a205e9300605403448010beb18e8847bd151c07b33879b525cac9",
+          "tx_hash": "0x480c554e42bfc7d17785b6ffc31d08b26137429046a8003160e08774bd65bf3c",
+          "log_index": 3,
+          "pair": "0xa375493737dbd6713fedcc1eab384d7e80bafa09",
+          "token0": "0x9da8ba3963c0220fe1ea48402fcfaeda4824efce",
+          "token1": "0xb31f66aa3c1e785363f0875a1b74e27b85fd66c7"
+        },
+        {
+          "block_number": 96349350,
+          "block_hash": "0x3f3a5480868a205e9300605403448010beb18e8847bd151c07b33879b525cac9",
+          "tx_hash": "0x480c554e42bfc7d17785b6ffc31d08b26137429046a8003160e08774bd65bf3c",
+          "log_index": 49,
+          "pair": "0xb6737ce397a41acbcfd41f9977e5e11db8d5c0cd",
+          "token0": "0x811e9f111be9b5dfb5021cdd2d5a102ab445e548",
+          "token1": "0xc7198437980c041c805a1edcba50c1ce5db95118"
+        },
+        {
+          "block_number": 96349350,
+          "block_hash": "0x3f3a5480868a205e9300605403448010beb18e8847bd151c07b33879b525cac9",
+          "tx_hash": "0x480c554e42bfc7d17785b6ffc31d08b26137429046a8003160e08774bd65bf3c",
+          "log_index": 50,
+          "pair": "0xaf0038ac4bee5052fdbda5ec71b9924399aa4a27",
+          "token0": "0x811e9f111be9b5dfb5021cdd2d5a102ab445e548",
+          "token1": "0xb31f66aa3c1e785363f0875a1b74e27b85fd66c7"
+        },
+        {
+          "block_number": 96349350,
+          "block_hash": "0x3f3a5480868a205e9300605403448010beb18e8847bd151c07b33879b525cac9",
+          "tx_hash": "0x480c554e42bfc7d17785b6ffc31d08b26137429046a8003160e08774bd65bf3c",
+          "log_index": 96,
+          "pair": "0x4cb065e9ee628c7e27e4d8b10df6f8fd0640ed95",
+          "token0": "0x8235c522d9654198fcbc142a1bb2d8775f0be620",
+          "token1": "0xc7198437980c041c805a1edcba50c1ce5db95118"
+        },
+        {
+          "block_number": 96349350,
+          "block_hash": "0x3f3a5480868a205e9300605403448010beb18e8847bd151c07b33879b525cac9",
+          "tx_hash": "0x480c554e42bfc7d17785b6ffc31d08b26137429046a8003160e08774bd65bf3c",
+          "log_index": 97,
+          "pair": "0xd375c156fe9d9dfbd6c6199293794566b70bd833",
+          "token0": "0x8235c522d9654198fcbc142a1bb2d8775f0be620",
+          "token1": "0xb31f66aa3c1e785363f0875a1b74e27b85fd66c7"
+        }
+      ]
+    },
+    {
+      "name": "lfj-v1-100957390",
+      "factory": "0x9Ad6C38BE94206cA50bb0d90783181662f0Cfa10",
+      "from_block": 100957390,
+      "to_block": 100957430,
+      "event_count": 3,
+      "events": [
+        {
+          "block_number": 100957397,
+          "block_hash": "0xf695a650b4a9c5548200fd04c26c9ee281cc233e625a7519a6db8581f1f6af47",
+          "tx_hash": "0x133d95da8ef8ddf0c89bd8010872d9c7196baf101365c660bf82630c1d33fab3",
+          "log_index": 11,
+          "pair": "0xd9ee430ee1b5360bb1bcdaf31bf7d0bbe82236af",
+          "token0": "0xb31f66aa3c1e785363f0875a1b74e27b85fd66c7",
+          "token1": "0xdd57fa6a38326b5c040a6bfce7a0a7c65588175a"
+        },
+        {
+          "block_number": 100957397,
+          "block_hash": "0xf695a650b4a9c5548200fd04c26c9ee281cc233e625a7519a6db8581f1f6af47",
+          "tx_hash": "0x133d95da8ef8ddf0c89bd8010872d9c7196baf101365c660bf82630c1d33fab3",
+          "log_index": 33,
+          "pair": "0x17f76fe2e9cd816b11084a235521d6aefaf261d1",
+          "token0": "0xb31f66aa3c1e785363f0875a1b74e27b85fd66c7",
+          "token1": "0xee9801669c6138e84bd50deb500827b776777d28"
+        },
+        {
+          "block_number": 100957425,
+          "block_hash": "0x6c0e8405c7e73fa6d4a171b50a512c7c4b7ebc404ac3aa67fb1bbeff77c64c67",
+          "tx_hash": "0x395199590dc5e412e81974e81d9620690646838b1aef2ba8450b7a564dfc6b51",
+          "log_index": 11,
+          "pair": "0xe4339af163c5565c471b2c4fe77900b88fa8d126",
+          "token0": "0xb31f66aa3c1e785363f0875a1b74e27b85fd66c7",
+          "token1": "0xf57b80a574297892b64e9a6c997662889b04a73a"
+        }
+      ]
+    },
+    {
+      "name": "lfj-v1-92476640",
+      "factory": "0x9Ad6C38BE94206cA50bb0d90783181662f0Cfa10",
+      "from_block": 92476640,
+      "to_block": 92476880,
+      "event_count": 3,
+      "events": [
+        {
+          "block_number": 92476649,
+          "block_hash": "0xf1c8b87e7a4b0457d5953584aebb81598206807b5fe18b86be70900b4be6c344",
+          "tx_hash": "0x83872a370df7e9d74952cef538bcd62944c7c781af8e7d9a23a681b30b3bd4a8",
+          "log_index": 4,
+          "pair": "0x9258237d6ba3b5d3a48c97523c5b0f484020d68f",
+          "token0": "0x9a1d15db004dce608dc738bc6762f384fd3d1a9f",
+          "token1": "0xb31f66aa3c1e785363f0875a1b74e27b85fd66c7"
+        },
+        {
+          "block_number": 92476781,
+          "block_hash": "0x1fb27985aff3b5b6c7173cb7ef73c3a90a8d6151ed580d7fb5bed3f096ede871",
+          "tx_hash": "0x43ec8c7829a1b8a7765a815417821edd2931c61275e13dc69918ee6ca151015a",
+          "log_index": 0,
+          "pair": "0xefed568a9377ecb589df3452c39bd956fe3993b1",
+          "token0": "0x9a1d15db004dce608dc738bc6762f384fd3d1a9f",
+          "token1": "0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e"
+        },
+        {
+          "block_number": 92476878,
+          "block_hash": "0xc4d88eac05792cc1b6271940d53a2ff2fbb2f85c49994bacf03c56847a149528",
+          "tx_hash": "0x715533fa13cfa12e75b5b112caf03ef0a706c623c309e6c7a9b71abb6d3427b8",
+          "log_index": 2,
+          "pair": "0xb6ff77b358ade4ec79a34f83647da892cff5ef86",
+          "token0": "0x9702230a8ea53601f5cd2dc00fdbc13d4df4a8c7",
+          "token1": "0x9a1d15db004dce608dc738bc6762f384fd3d1a9f"
+        }
+      ]
+    }
+  ],
+  "reference_comparison": {
+    "reference_pools": 21,
+    "event_pairs": 21,
+    "matched": 21,
+    "reference_missing_events": [],
+    "events_not_in_reference": [],
+    "event_set_recall": 1
+  }
+}
