@@ -56,46 +56,48 @@ fn push_word_u64(buf: &mut Vec<u8>, v: u64) {
     buf.extend_from_slice(&v.to_be_bytes());
 }
 
-/// ABI-encode `aggregate3((address,bool,bytes)[])` with allowFailure=true.
+/// ABI-encode `aggregate3((address,bool,bytes)[])` with `allowFailure=true`.
 ///
 /// Layout after the 4-byte selector:
 /// ```text
 /// word 0: 0x20 (array param offset)
 /// word 1: N (array length)
-/// words 2..2+N: per-element heads
-///                { target | allowFailure=1 | tailOffset }
-/// tails: { len | data padded to 32 }
+/// words 2..2+N: one offset per element (relative to the array content start,
+///                i.e. the byte after the length word)
+/// tails: per element `{ target | allowFailure=1 | bytesOffset=0x60 | len | data }`
 /// ```
-/// Tail offsets are relative to the start of the array-data area (right after
-/// the length word), per ABI v2 dynamic-in-dynamic encoding.
+/// Each element is a dynamic tuple (`bytes` member), so its array head is a
+/// single offset word and the tuple body follows all head words. The tuple's
+/// own `bytes` offset is relative to the tuple start (always 0x60).
 fn encode_aggregate3(calls: &[SubCall]) -> Bytes {
     let n = calls.len();
 
-    // Pre-compute tail offsets relative to array-data start.
+    // Pre-compute element offsets relative to the array content start.
     let mut tail_offsets = Vec::with_capacity(n);
-    let mut offset = n * 96; // heads region
+    let mut offset = n * 32; // one head word per dynamic tuple
     for call in calls {
         tail_offsets.push(offset as u64);
         let padded = call.data.len().div_ceil(32) * 32;
-        offset += 32 + padded;
+        offset += 96 + 32 + padded;
     }
 
-    let mut buf = Vec::with_capacity(4 + 64 + offset);
+    let mut buf = Vec::with_capacity(4 + 64 + n * 32 + offset);
     buf.extend_from_slice(&AGGREGATE3_SELECTOR);
     push_word_u64(&mut buf, 0x20); // array param offset
     push_word_u64(&mut buf, n as u64); // array length
 
-    // Heads.
-    for (i, call) in calls.iter().enumerate() {
+    // Element heads.
+    for tail_offset in tail_offsets {
+        push_word_u64(&mut buf, tail_offset);
+    }
+
+    // Element tuples.
+    for call in calls {
         buf.extend_from_slice(&[0u8; 12]);
         buf.extend_from_slice(call.target.as_slice());
         buf.extend_from_slice(&[0u8; 31]);
         buf.push(1); // allowFailure = true
-        push_word_u64(&mut buf, tail_offsets[i]);
-    }
-
-    // Tails.
-    for call in calls {
+        push_word_u64(&mut buf, 0x60); // bytes offset relative to tuple start
         push_word_u64(&mut buf, call.data.len() as u64);
         let mut d = call.data.to_vec();
         d.resize(d.len().div_ceil(32) * 32, 0);
@@ -113,40 +115,37 @@ fn word_to_u64(word: &[u8]) -> Option<u64> {
     Some(u64::from_be_bytes(word[24..32].try_into().ok()?))
 }
 
-/// Decode `aggregate3` return `(bool success, bytes[] returnData)` into
-/// per-slot optional payloads.
+/// Decode the `Result[]` return of `aggregate3` into per-slot optional
+/// payloads. Multicall3 returns `Result[] memory` where
+/// `Result { bool success; bytes returnData; }`, so the layout is:
+/// word 0 = offset to the array, then length, one offset per element, then
+/// each tuple `{ success | bytesOffset | len | data }`.
 fn decode_aggregate3(result: &[u8]) -> Option<Vec<Option<Bytes>>> {
-    if result.len() < 64 {
-        return None;
-    }
-    // word1: offset of the bytes[] return array (relative to args start).
-    let arr_off = word_to_u64(&result[32..64])? as usize;
-    if result.len() < arr_off + 32 {
-        return None;
-    }
-    let count = word_to_u64(&result[arr_off..arr_off + 32])? as usize;
-    let offsets_start = arr_off + 32;
-    if result.len() < offsets_start + count * 32 {
+    let arr_off = word_to_u64(result.get(0..32)?)? as usize;
+    let count = word_to_u64(result.get(arr_off..arr_off.checked_add(32)?)?)? as usize;
+    let content = arr_off.checked_add(32)?;
+    if result.len() < content.checked_add(count.checked_mul(32)?)? {
         return None;
     }
     let mut out = Vec::with_capacity(count);
     for i in 0..count {
-        let off_pos = offsets_start + i * 32;
-        // Element offsets are relative to the array-data area start.
-        let rel = word_to_u64(&result[off_pos..off_pos + 32])? as usize;
-        let abs = arr_off + rel;
-        if result.len() < abs + 32 {
+        let off_pos = content + i * 32;
+        let rel = word_to_u64(result.get(off_pos..off_pos + 32)?)? as usize;
+        let tuple = content.checked_add(rel)?;
+        let success = word_to_u64(result.get(tuple..tuple.checked_add(32)?)?)? != 0;
+        if !success {
             out.push(None);
             continue;
         }
-        let len = word_to_u64(&result[abs..abs + 32])? as usize;
-        if len == 0 || abs + 32 + len > result.len() {
+        let bytes_rel = word_to_u64(result.get(tuple + 32..tuple + 64)?)? as usize;
+        let bytes_at = tuple.checked_add(bytes_rel)?;
+        let len = word_to_u64(result.get(bytes_at..bytes_at.checked_add(32)?)?)? as usize;
+        let data_start = bytes_at.checked_add(32)?;
+        if len == 0 || result.len() < data_start.checked_add(len)? {
             out.push(None);
             continue;
         }
-        out.push(Some(Bytes::copy_from_slice(
-            &result[abs + 32..abs + 32 + len],
-        )));
+        out.push(Some(Bytes::copy_from_slice(&result[data_start..data_start + len])));
     }
     Some(out)
 }
@@ -157,6 +156,42 @@ async fn run_batch(rpc: &RpcClient, calls: Vec<SubCall>) -> anyhow::Result<Vec<O
     let result = rpc.call_latest(MULTICALL3, calldata).await?;
     decode_aggregate3(&result.0)
         .ok_or_else(|| anyhow::anyhow!("malformed Multicall3 aggregate3 response"))
+}
+
+/// Execute `aggregate3` (with `allowFailure = true`) at a specific historical
+/// block. `calls` are `(target, calldata)` pairs; the result holds one slot per
+/// call in order, where `None` means that subcall reverted.
+///
+/// Used by factory enumeration to read hundreds of `allPools(uint256)` /
+/// `allPairs(uint256)` entries per round trip instead of one `eth_call` per
+/// index (a ~30k-pool factory otherwise needs ~30k sequential round trips).
+pub async fn aggregate3_at(
+    rpc: &RpcClient,
+    calls: &[(Address, Bytes)],
+    block: u64,
+) -> anyhow::Result<Vec<Option<Bytes>>> {
+    if calls.is_empty() {
+        return Ok(Vec::new());
+    }
+    let subcalls: Vec<SubCall> = calls
+        .iter()
+        .map(|(target, data)| SubCall {
+            target: *target,
+            data: data.clone(),
+        })
+        .collect();
+    let calldata = encode_aggregate3(&subcalls);
+    let result = rpc.call(MULTICALL3, calldata, block).await?;
+    let decoded = decode_aggregate3(&result.0)
+        .ok_or_else(|| anyhow::anyhow!("malformed Multicall3 aggregate3 response"))?;
+    if decoded.len() != calls.len() {
+        anyhow::bail!(
+            "Multicall3 returned {} slots for {} call(s)",
+            decoded.len(),
+            calls.len()
+        );
+    }
+    Ok(decoded)
 }
 
 /// Resolve `token0/token1/fee/tickSpacing` for a batch of pool addresses using
@@ -383,67 +418,63 @@ mod tests {
             hex!("0000000000000000000000000000000000000000000000000000000000000002")
         );
 
-        let data_start = 68usize; // selector(4) + 2 head words
-                                  // Element 0 head: target | allowFailure | tailOffset
-        let e0 = &enc[data_start..data_start + 96];
-        assert_eq!(&e0[12..32], left_pad_one.as_slice());
-        assert_eq!(e0[63], 1);
-        assert_eq!(word_to_u64(&e0[64..96]), Some(192)); // two heads × 96
+        // One offset word per dynamic tuple, relative to the array content start.
+        let heads = 68usize;
+        assert_eq!(word_to_u64(&enc[heads..heads + 32]), Some(64));
+        // Tuple 0 occupies 96 + 32 + 32 = 160 bytes.
+        assert_eq!(word_to_u64(&enc[heads + 32..heads + 64]), Some(224));
 
-        // Element 1 head
-        let e1 = &enc[data_start + 96..data_start + 192];
-        assert_eq!(&e1[12..32], Address::ZERO.as_slice());
-        assert_eq!(e1[63], 1);
-        // Tail 0 size = 32 (len word) + 32 (padded data) → second tail at 256.
-        assert_eq!(word_to_u64(&e1[64..96]), Some(192 + 64));
+        let tuples = heads + 64;
+        let t0 = tuples;
+        assert_eq!(&enc[t0 + 12..t0 + 32], left_pad_one.as_slice());
+        assert_eq!(enc[t0 + 63], 1);
+        assert_eq!(word_to_u64(&enc[t0 + 64..t0 + 96]), Some(0x60)); // bytes offset
+        assert_eq!(word_to_u64(&enc[t0 + 96..t0 + 128]), Some(2)); // len
+        assert_eq!(&enc[t0 + 128..t0 + 130], &[0xaa, 0xbb]);
 
-        // Tail 0: len 2, data [aa bb]
-        let t0 = data_start + 192;
-        assert_eq!(word_to_u64(&enc[t0..t0 + 32]), Some(2));
-        assert_eq!(&enc[t0 + 32..t0 + 34], &[0xaa, 0xbb]);
-
-        // Tail 1: len 32, full-word payload
-        let t1 = data_start + 192 + 64;
-        assert_eq!(word_to_u64(&enc[t1..t1 + 32]), Some(32));
-        assert_eq!(&enc[t1 + 32..t1 + 64], &[0xcc; 32]);
+        let t1 = tuples + 160;
+        assert_eq!(&enc[t1 + 12..t1 + 32], Address::ZERO.as_slice());
+        assert_eq!(enc[t1 + 63], 1);
+        assert_eq!(word_to_u64(&enc[t1 + 64..t1 + 96]), Some(0x60));
+        assert_eq!(word_to_u64(&enc[t1 + 96..t1 + 128]), Some(32));
+        assert_eq!(&enc[t1 + 128..t1 + 160], &[0xcc; 32]);
 
         // Total buffer exactly consumes all regions.
-        assert_eq!(enc.len(), data_start + 192 + 64 + 64);
+        assert_eq!(enc.len(), t1 + 160);
     }
 
-    /// Synthetic `(bool, bytes[])` aggregate3 return with one populated and one
-    /// empty element — mirrors Solidity's exact dynamic-array layout.
+    /// Synthetic `Result[]` aggregate3 return with one populated and one empty
+    /// element — mirrors Multicall3's `Result { bool success; bytes returnData; }`
+    /// dynamic-array layout.
     #[test]
     fn aggregate3_decode_roundtrip() {
+        let push_word = |ret: &mut Vec<u8>, v: u64| {
+            ret.extend_from_slice(&[0u8; 24]);
+            ret.extend_from_slice(&v.to_be_bytes());
+        };
+
         let mut ret: Vec<u8> = Vec::new();
-        ret.extend_from_slice(&[0u8; 31]);
-        ret.push(1); // success = true
-        ret.extend_from_slice(&[0u8; 31]);
-        ret.push(0x40); // array offset
-        ret.extend_from_slice(&[0u8; 31]);
-        ret.push(2); // 2 elements
+        push_word(&mut ret, 0x20); // offset to Result[]
+        push_word(&mut ret, 2); // 2 elements
 
-        // Solidity nested-dynamic layout: element offsets are relative to the
-        // array data area, whose FIRST slot holds the length word (byte 64,
-        // pointed to by the outer 0x40 offset) — not the first offset word.
-        let arr_data_start = 64usize;
-        let e0_tail = 96 + 64; // after success, offset, len words + both offset words
-        let e1_tail = e0_tail + 32 + 32; // elem0 len word + padded data
+        // Element offsets are relative to the array content start (after the
+        // length word at byte 64). Each tuple is 96 + 32 + padded data bytes.
+        push_word(&mut ret, 64); // elem 0 at content + 64
+        push_word(&mut ret, 64 + 160); // elem 1 after elem 0 (160 bytes)
 
-        ret.extend_from_slice(&[0u8; 24]);
-        ret.extend_from_slice(&((e0_tail - arr_data_start) as u64).to_be_bytes());
-        ret.extend_from_slice(&[0u8; 24]);
-        ret.extend_from_slice(&((e1_tail - arr_data_start) as u64).to_be_bytes());
-
-        // Element 0: len 1, data [0xab]
-        ret.extend_from_slice(&[0u8; 24]);
-        ret.extend_from_slice(&1u64.to_be_bytes());
+        // Element 0: success, bytes offset 0x40, len 1, data [0xab].
+        push_word(&mut ret, 1);
+        push_word(&mut ret, 0x40);
+        push_word(&mut ret, 1);
         ret.extend_from_slice(&[
             0xab, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
             0, 0, 0, 0,
         ]);
-        // Element 1: len 0 → empty slot
-        ret.extend_from_slice(&[0u8; 32]);
+
+        // Element 1: success, bytes offset 0x40, len 0 → empty slot.
+        push_word(&mut ret, 1);
+        push_word(&mut ret, 0x40);
+        push_word(&mut ret, 0);
 
         let decoded = decode_aggregate3(&ret).unwrap();
         assert_eq!(decoded.len(), 2);

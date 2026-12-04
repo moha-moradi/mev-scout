@@ -17,7 +17,7 @@ use crate::dex_type::DexType;
 use crate::exec::VenueRouters;
 use crate::pool::discovery::capability::{BackendCapabilities, ReceiptBackend};
 use crate::pool::discovery::factory_enumeration::{
-    enumerate_factories, enumeration_calls, EnumerationBudget,
+    enumerate_factories, enumeration_calls, filter_enumeration_calls, EnumerationBudget,
 };
 use crate::pool::discovery::remote as remote_src;
 use crate::pool::discovery::source::DiscoveryAdapter;
@@ -109,6 +109,8 @@ pub struct DiscoverOpts {
     pub enumerate_factories: bool,
     /// Hard cap per `allPairsLength()` factory during enumeration.
     pub factory_enumeration_max_pairs: usize,
+    /// Restrict enumeration to these protocol families; empty means all.
+    pub factory_enumeration_protocols: Vec<String>,
     /// Runtime-only marker: the resolved window came from Unix timestamps.
     /// Keeps `time_range` cursors separate from `block_range` cursors.
     pub is_time_range: bool,
@@ -154,6 +156,7 @@ impl Default for DiscoverOpts {
             continuous_max_blocks_per_tick: 64,
             enumerate_factories: false,
             factory_enumeration_max_pairs: 10_000,
+            factory_enumeration_protocols: Vec::new(),
             is_time_range: false,
             is_cursor: false,
             cursor_key: None,
@@ -201,6 +204,7 @@ impl DiscoverOpts {
             continuous_max_blocks_per_tick: d.continuous_max_blocks_per_tick,
             enumerate_factories: d.enumerate_factories,
             factory_enumeration_max_pairs: d.factory_enumeration_max_pairs,
+            factory_enumeration_protocols: d.factory_enumeration_protocols.clone(),
             is_time_range: false,
             is_cursor: false,
             cursor_key: None,
@@ -584,7 +588,10 @@ async fn run_factory_enumeration(
     progress: &dyn JobProgress,
 ) -> anyhow::Result<usize> {
     let chain_id = cache.chain_id();
-    let calls = enumeration_calls(factories);
+    let calls = filter_enumeration_calls(
+        enumeration_calls(factories),
+        &opts.factory_enumeration_protocols,
+    );
     let run_id = new_run_id(chain_id, "factory_enumeration");
     cache.start_source_run(
         &run_id,

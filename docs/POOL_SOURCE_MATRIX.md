@@ -1,6 +1,6 @@
 # Pool Source Matrix and Reference Format
 
-**Status:** Phase 6 reference harness implemented. Live verification on 2026-11-29 found 14 working Curve registry endpoints and 7 unverified provider entries; see `docs/benchmarks/pool-source-verification-2026-11-29.md` and `bench/reference/source-matrix-2026-11-29.json`. No endpoint is labelled verified unless its coverage and identity fields have been recorded.
+**Status:** Phase 6 reference harness implemented. Live verification on 2026-11-29 found 14 working Curve registry endpoints and 7 unverified provider entries (`docs/benchmarks/pool-source-verification-2026-11-29.md`, `bench/reference/source-matrix-2026-11-29.json`). Re-probed on 2026-12-03: 14/14 Curve and 48/48 PancakeSwap endpoints (559 first-page Pancake rows, `docs/benchmarks/pool-source-verification-2026-12-03.md`, `bench/reference/source-matrix-2026-12-03.json`), plus a Curve NG Tier A 55/55 registry snapshot (`docs/benchmarks/pool-coverage-curve-ng-2026-12-02.md`). Aerodrome/Velodrome have no hosted API; scanner ingestion of V2 `PoolCreated` and family-aware `allPoolsLength`/`allPools` landed in `14b0f82`, with 5/5 bounded Base creation-window recall on 2026-12-04 (`docs/benchmarks/pool-coverage-aerodrome-base-creation-window-2026-12-04.md`). Still open: exhaustive ~30k Aerodrome snapshot, full-universe Tier A/B inventories, and Uniswap/Balancer/LFJ/QuickSwap references (key-gated or unreachable from this egress). No endpoint is labelled verified unless its coverage and identity fields have been recorded.
 
 ## Source classes
 

@@ -205,6 +205,11 @@ pub struct DiscoverConfig {
     /// Hard cap per enumerable factory (default: 10000).
     #[serde(default = "default_factory_enumeration_max_pairs")]
     pub factory_enumeration_max_pairs: usize,
+    /// Restrict on-chain enumeration to these protocol families
+    /// (`uniswap_v2`, `solidly`, `curve_ng`, ...). Empty means every
+    /// enumerable factory; useful for scoped exhaustive snapshots.
+    #[serde(default)]
+    pub factory_enumeration_protocols: Vec<String>,
     /// Fill missing market fields from DexScreener token-pair lookups.
     #[serde(default)]
     pub dexscreener_enrich: bool,
@@ -736,6 +741,7 @@ impl Default for DiscoverConfig {
             continuous_max_blocks_per_tick: default_continuous_max_blocks(),
             enumerate_factories: false,
             factory_enumeration_max_pairs: default_factory_enumeration_max_pairs(),
+            factory_enumeration_protocols: Vec::new(),
             dexscreener_enrich: false,
             defillama_market: false,
             onchain_tvl: false,

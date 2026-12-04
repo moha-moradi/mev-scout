@@ -1,0 +1,38 @@
+chain = "base"
+output = "table"
+db_path = "bench/acquisition/aerodrome-base-enumeration-exhaustive-2026-12-04.sqlite"
+
+# Exhaustive Aerodrome V2 allPoolsLength()/allPools(uint256) snapshot.
+# ~30,058 pools at the window head. Enumeration reads 25 indices per
+# Multicall3 aggregate3 round trip; independent archive endpoints let the
+# client fail over when a public peer resets a POST. Only `solidly` is
+# enumerated: Base Uniswap V2 declares 3.09M pairs, so including it would
+# truncate at the per-factory budget and downgrade the whole window to
+# `bounded`.
+rps_limit = 10.0
+rpc_urls = [
+  "https://base-rpc.publicnode.com",
+  "https://base.drpc.org",
+  "https://base-pokt.nodies.app",
+  "https://1rpc.io/base",
+]
+rpc_rps = [6.0, 6.0, 2.0, 4.0]
+
+[discover]
+source = "receipts"
+health_check = false
+validate_onchain = false
+validate_only = false
+resolve_remote_metadata = false
+min_tvl = 0.0
+max_pools = 100000
+rpc_concurrency = 1
+batch_size = 500
+factory_batch_size = 500
+receipt_batch_blocks = 10
+quote_probe_amount = 1000000
+quote_max_lag_blocks = 0
+onchain_tvl = false
+enumerate_factories = true
+factory_enumeration_max_pairs = 40000
+factory_enumeration_protocols = ["solidly"]

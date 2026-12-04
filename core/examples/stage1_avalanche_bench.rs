@@ -608,6 +608,7 @@ fn neutral_discover_config(
         continuous_max_blocks_per_tick: 64,
         enumerate_factories: false,
         factory_enumeration_max_pairs: 10_000,
+        factory_enumeration_protocols: Vec::new(),
         dexscreener_enrich: false,
         defillama_market: false,
         onchain_tvl: false,

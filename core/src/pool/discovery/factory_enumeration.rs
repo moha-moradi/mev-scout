@@ -210,6 +210,152 @@ pub async fn registry_at(
     decode_address(&data, 0)
 }
 
+/// One indexed array-read method that supports exhaustive enumeration.
+#[derive(Debug, Clone, Copy)]
+enum ArrayKind {
+    Pair,
+    Pool,
+    Registry,
+}
+
+impl ArrayKind {
+    fn at_signature(self) -> &'static [u8] {
+        match self {
+            Self::Pair => b"allPairs(uint256)",
+            Self::Pool => b"allPools(uint256)",
+            Self::Registry => b"pool_list(uint256)",
+        }
+    }
+
+    async fn count(
+        self,
+        rpc: &RpcClient,
+        factory: Address,
+        block: u64,
+    ) -> anyhow::Result<u64> {
+        match self {
+            Self::Pair => pair_count(rpc, factory, block).await,
+            Self::Pool => pool_count(rpc, factory, block).await,
+            Self::Registry => registry_count(rpc, factory, block).await,
+        }
+    }
+
+    async fn single(
+        self,
+        rpc: &RpcClient,
+        factory: Address,
+        index: u64,
+        block: u64,
+    ) -> anyhow::Result<Address> {
+        match self {
+            Self::Pair => pair_at(rpc, factory, index, block).await,
+            Self::Pool => pool_at(rpc, factory, index, block).await,
+            Self::Registry => registry_at(rpc, factory, index, block).await,
+        }
+    }
+}
+
+/// Indexed reads per Multicall3 batch. Each subcall returns one 32-byte word;
+/// 25 keeps calldata (~6 KB) inside the size range that public endpoints
+/// reliably accept; 100-call batches were reset or stalled by ~10% of public
+/// peers, while 25-call batches succeeded ~95% of the time in stress runs.
+/// A 30k-index crawl still collapses to ~1,200 round trips.
+const ENUMERATION_BATCH: usize = 25;
+
+/// Attempts per Multicall3 slice before falling back to per-index calls.
+/// Public endpoints occasionally reset large POSTs; retrying the whole slice is
+/// far cheaper than 100 sequential round trips.
+const BATCH_ATTEMPTS: usize = 4;
+
+/// Transport-shaped failures worth retrying with backoff. Deterministic
+/// failures (revert, malformed payload) fall through to the sequential path.
+fn is_transient_batch_error(error: &str) -> bool {
+    let m = error.to_ascii_lowercase();
+    m.contains("error sending request")
+        || m.contains("timed out")
+        || m.contains("timeout")
+        || m.contains("connection")
+        || m.contains("rate limit")
+        || m.contains("429")
+        || m.contains("502")
+        || m.contains("503")
+        || m.contains("504")
+        || m.contains("no archive-capable rpc provider")
+        || m.contains("all archive rpc providers failed")
+}
+
+/// Read `count` array entries through Multicall3. Any failed batch (malformed
+/// response, provider rejection) falls back to per-index `eth_call` for exactly
+/// that slice so coverage stays all-or-nothing rather than silently partial.
+async fn enumerate_array(
+    rpc: &RpcClient,
+    factory: Address,
+    block: u64,
+    max_items: usize,
+    kind: ArrayKind,
+) -> anyhow::Result<(Vec<Address>, bool)> {
+    let declared = kind.count(rpc, factory, block).await?;
+    let declared_usize = usize::try_from(declared).unwrap_or(usize::MAX);
+    let budgeted = declared_usize.min(max_items);
+    let truncated = budgeted < declared_usize;
+    let mut out = Vec::with_capacity(budgeted);
+
+    let mut start = 0usize;
+    while start < budgeted {
+        let end = (start + ENUMERATION_BATCH).min(budgeted);
+        let indices: Vec<u64> = (start as u64..end as u64).collect();
+        let mut data = Vec::with_capacity(indices.len());
+        data.extend(indices.iter().map(|&index| {
+            let mut call_data = selector(kind.at_signature()).to_vec();
+            call_data.extend_from_slice(&U256::from(index).to_be_bytes::<32>());
+            (factory, Bytes::from(call_data))
+        }));
+        let mut attempt = 0usize;
+        let batch = loop {
+            attempt += 1;
+            match crate::rpc::multicall::aggregate3_at(rpc, &data, block).await {
+                Ok(slots) => break Ok(slots),
+                Err(error)
+                    if attempt < BATCH_ATTEMPTS
+                        && is_transient_batch_error(&format!("{error:#}")) =>
+                {
+                    let wait = std::time::Duration::from_secs(2u64 << (attempt - 1));
+                    tracing::warn!(
+                        "Multicall3 enumeration batch {start}..{end} for {factory} hit a transient error (attempt {attempt}/{BATCH_ATTEMPTS}): {error:#}; retrying in {wait:?}"
+                    );
+                    tokio::time::sleep(wait).await;
+                }
+                Err(error) => break Err(error),
+            }
+        };
+
+        match batch {
+            Ok(slots) => {
+                for (index, slot) in indices.iter().zip(slots) {
+                    let payload = slot.ok_or_else(|| {
+                        anyhow::anyhow!("Multicall3 subcall for index {index} reverted")
+                    })?;
+                    out.push(
+                        decode_address(&payload, 0)
+                            .with_context(|| format!("decoding enumerated index {index}"))?,
+                    );
+                }
+            }
+            Err(error) => {
+                tracing::warn!(
+                    "Multicall3 enumeration batch {start}..{end} failed for {factory} ({error:#}); falling back to single calls"
+                );
+                for index in start as u64..end as u64 {
+                    out.push(kind.single(rpc, factory, index, block).await?);
+                }
+            }
+        }
+        start = end;
+    }
+
+    Ok((out, truncated))
+}
+
 /// Enumerate pair-array factories with a hard budget. Returns fewer than
 /// `pair_count` when `max_pairs` is smaller; callers must mark such windows
 /// `bounded`, never `exhaustive`.
@@ -219,15 +365,7 @@ pub async fn enumerate_pair_array(
     block: u64,
     max_pairs: usize,
 ) -> anyhow::Result<(Vec<Address>, bool)> {
-    let declared = pair_count(rpc, factory, block).await?;
-    let declared_usize = usize::try_from(declared).unwrap_or(usize::MAX);
-    let budgeted = declared_usize.min(max_pairs);
-    let truncated = budgeted < declared_usize;
-    let mut pairs = Vec::with_capacity(budgeted);
-    for index in 0..budgeted {
-        pairs.push(pair_at(rpc, factory, index as u64, block).await?);
-    }
-    Ok((pairs, truncated))
+    enumerate_array(rpc, factory, block, max_pairs, ArrayKind::Pair).await
 }
 
 /// Enumerate Aerodrome/Velodrome V2 pool-array factories with the same hard
@@ -238,15 +376,7 @@ pub async fn enumerate_pool_array(
     block: u64,
     max_pools: usize,
 ) -> anyhow::Result<(Vec<Address>, bool)> {
-    let declared = pool_count(rpc, factory, block).await?;
-    let declared_usize = usize::try_from(declared).unwrap_or(usize::MAX);
-    let budgeted = declared_usize.min(max_pools);
-    let truncated = budgeted < declared_usize;
-    let mut pools = Vec::with_capacity(budgeted);
-    for index in 0..budgeted {
-        pools.push(pool_at(rpc, factory, index as u64, block).await?);
-    }
-    Ok((pools, truncated))
+    enumerate_array(rpc, factory, block, max_pools, ArrayKind::Pool).await
 }
 
 /// Enumerate registry-list factories (`pool_count()` + `pool_list(uint256)`)
@@ -257,15 +387,7 @@ pub async fn enumerate_registry_list(
     block: u64,
     max_pools: usize,
 ) -> anyhow::Result<(Vec<Address>, bool)> {
-    let declared = registry_count(rpc, factory, block).await?;
-    let declared_usize = usize::try_from(declared).unwrap_or(usize::MAX);
-    let budgeted = declared_usize.min(max_pools);
-    let truncated = budgeted < declared_usize;
-    let mut pools = Vec::with_capacity(budgeted);
-    for index in 0..budgeted {
-        pools.push(registry_at(rpc, factory, index as u64, block).await?);
-    }
-    Ok((pools, truncated))
+    enumerate_array(rpc, factory, block, max_pools, ArrayKind::Registry).await
 }
 
 /// `getPool(address,address,uint24)` for deterministic CL factories.
@@ -349,6 +471,21 @@ pub fn enumeration_calls(factories: &ResolvedFactories) -> Vec<FactoryEnumeratio
     push("camelot_v2", &factories.camelot_factories);
     push("curve_ng", &factories.curve_factories);
     calls
+}
+
+/// Keep only the requested protocol families. An empty allowlist means every
+/// enumerated family, so production defaults are unchanged.
+pub fn filter_enumeration_calls(
+    calls: Vec<FactoryEnumerationCall>,
+    protocols: &[String],
+) -> Vec<FactoryEnumerationCall> {
+    if protocols.is_empty() {
+        return calls;
+    }
+    calls
+        .into_iter()
+        .filter(|call| protocols.iter().any(|protocol| protocol == call.protocol))
+        .collect()
 }
 
 /// Enumerate configured pair/pool-array factories into provisional inventory
@@ -463,6 +600,27 @@ mod tests {
         let solidly = support_for("solidly");
         assert_eq!(solidly.support, EnumerationSupport::PoolArray);
         assert!(solidly.exhaustive);
+    }
+
+    #[test]
+    fn enumeration_calls_can_be_scoped_to_one_protocol_family() {
+        let solidly = Address::repeat_byte(0x22);
+        let v2 = Address::repeat_byte(0x11);
+        let factories = ResolvedFactories {
+            v2_factories: vec![v2],
+            solidly_factories: vec![solidly],
+            ..ResolvedFactories::default()
+        };
+        let all = enumeration_calls(&factories);
+        assert_eq!(all.len(), 2);
+
+        let scoped = filter_enumeration_calls(all.clone(), &["solidly".to_string()]);
+        assert_eq!(scoped.len(), 1);
+        assert_eq!(scoped[0].factory, solidly);
+        assert_eq!(scoped[0].protocol, "solidly");
+
+        assert_eq!(filter_enumeration_calls(all, &[]).len(), 2);
+        assert!(filter_enumeration_calls(Vec::new(), &["solidly".to_string()]).is_empty());
     }
 
     #[test]
