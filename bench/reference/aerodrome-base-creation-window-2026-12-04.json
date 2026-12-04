@@ -1,0 +1,54 @@
+{
+  "tier": "A",
+  "completeness": "canonical_factory_events_window_scoped",
+  "chain_id": 8453,
+  "protocol": "aerodrome",
+  "source_rpc": "https://base-rpc.publicnode.com",
+  "event_signature": "PoolCreated(address,address,bool,address,uint256)",
+  "topic0": "0x2128d88d14c80cb081c1252a5acff7a264671bf199ce226b53788fb26065005e",
+  "scope": {
+    "name": "aerodrome-v2-64635000",
+    "factory": "0x420dd381b31aef6683db6b902084cb0ffece40da",
+    "from_block": 64635000,
+    "to_block": 64635200,
+    "window_blocks": 201
+  },
+  "derivation": "Aerodrome V2 PoolFactory PoolCreated logs over the bounded window; each factory emits exactly one event per pool.",
+  "pools": [
+    {
+      "chain_id": 8453,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xf616c3d3e1849f787aecb551e0966f3af094d58e",
+      "family": "aerodrome",
+      "protocol": "aerodrome"
+    },
+    {
+      "chain_id": 8453,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xb788ce9faec47f978de467055210d3a6fec6be6b",
+      "family": "aerodrome",
+      "protocol": "aerodrome"
+    },
+    {
+      "chain_id": 8453,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x45a54772db85e568e2896bc3fee2e33ac396eaa9",
+      "family": "aerodrome",
+      "protocol": "aerodrome"
+    },
+    {
+      "chain_id": 8453,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0x886d5cb059668377c8c4605b99432867b1a8f3c4",
+      "family": "aerodrome",
+      "protocol": "aerodrome"
+    },
+    {
+      "chain_id": 8453,
+      "identity_namespace": "evm_pool_address",
+      "canonical_identifier": "0xb9d24b99124e07dd6675bec81ec1697397d0e53d",
+      "family": "aerodrome",
+      "protocol": "aerodrome"
+    }
+  ]
+}

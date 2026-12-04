@@ -1,0 +1,23 @@
+chain = "base"
+output = "table"
+db_path = "bench/acquisition/aerodrome-base-window-2026-12-04.sqlite"
+
+rps_limit = 2.0
+rpc_urls = ["https://base-rpc.publicnode.com"]
+rpc_rps = [2.0]
+
+[discover]
+source = "receipts"
+health_check = false
+validate_onchain = false
+validate_only = false
+resolve_remote_metadata = false
+min_tvl = 0.0
+max_pools = 100000
+rpc_concurrency = 4
+batch_size = 500
+factory_batch_size = 500
+receipt_batch_blocks = 10
+quote_probe_amount = 1000000
+quote_max_lag_blocks = 0
+onchain_tvl = false

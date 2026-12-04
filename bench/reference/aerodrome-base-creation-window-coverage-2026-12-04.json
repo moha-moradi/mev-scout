@@ -1,0 +1,54 @@
+{
+  "chain_id": 8453,
+  "inventory_pools": 215,
+  "quoteable_pools": 0,
+  "simulation_ready_pools": 0,
+  "execution_ready_pools": 0,
+  "references": [
+    {
+      "path": "bench/reference/aerodrome-base-creation-window-2026-12-04.json",
+      "tier": "A",
+      "completeness": "canonical_factory_events_window_scoped",
+      "families": {
+        "aerodrome": 5
+      },
+      "incremental_yield": 5,
+      "coverage": {
+        "reference_pools": 5,
+        "matched": 5,
+        "missing": 0,
+        "additional": 210,
+        "pool_recall": 1.0,
+        "tvl_weighted_coverage": null,
+        "quoteable_coverage": 0.0,
+        "simulation_ready_coverage": 0.0,
+        "execution_ready_coverage": 0.0
+      }
+    }
+  ],
+  "overlap": [],
+  "event_completeness": {
+    "events_path": "bench/reference/aerodrome-base-creation-events-2026-12-04.json",
+    "note": "Address recall is exact. Address+block recall compares the event block with pool_identity.created_block; activity-discovered pools may record first-seen instead of the true creation block.",
+    "windows": [
+      {
+        "name": "aerodrome-v2-64635000",
+        "factory": "0x420dd381b31aef6683db6b902084cb0ffece40da",
+        "from_block": 64635000,
+        "to_block": 64635200,
+        "events": 5,
+        "matched_address": 5,
+        "matched_address_and_block": 5,
+        "missing_address": [],
+        "block_mismatch": [],
+        "event_recall_by_address": 1.0,
+        "event_recall_by_address_and_block": 1.0
+      }
+    ],
+    "events_total": 5,
+    "matched_address": 5,
+    "matched_address_and_block": 5,
+    "event_recall_by_address": 1.0,
+    "event_recall_by_address_and_block": 1.0
+  }
+}
