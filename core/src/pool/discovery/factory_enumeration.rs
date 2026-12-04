@@ -17,8 +17,11 @@ use crate::rpc::RpcClient;
 /// Enumeration primitive offered by a protocol family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EnumerationSupport {
-    /// `allPairsLength()` + `allPairs(uint256)` or equivalent pair array.
+    /// `allPairsLength()` + `allPairs(uint256)` for pair-array factories.
     PairArray,
+    /// `allPoolsLength()` + `allPools(uint256)` for Aerodrome/Velodrome V2
+    /// pool-array factories.
+    PoolArray,
     /// Deterministic pair lookup such as `getPool(token0, token1, fee)`;
     /// requires an external token/fee candidate list, so it is not exhaustive.
     PairLookup,
@@ -48,7 +51,7 @@ pub const SUPPORT_MATRIX: &[FactoryEnumerationSupport] = &[
     },
     FactoryEnumerationSupport {
         protocol: "solidly",
-        support: EnumerationSupport::PairArray,
+        support: EnumerationSupport::PoolArray,
         exhaustive: true,
     },
     FactoryEnumerationSupport {
@@ -155,6 +158,32 @@ pub async fn pair_at(
     decode_address(&data, 0)
 }
 
+/// `allPoolsLength()` for Aerodrome/Velodrome V2 pool-array factories.
+pub async fn pool_count(rpc: &RpcClient, factory: Address, block: u64) -> anyhow::Result<u64> {
+    let data = rpc
+        .call(
+            factory,
+            Bytes::from(selector(b"allPoolsLength()").to_vec()),
+            block,
+        )
+        .await?;
+    let count = decode_u256(&data, 0)?;
+    Ok(count.try_into().unwrap_or(u64::MAX))
+}
+
+/// `allPools(uint256)` for Aerodrome/Velodrome V2 pool-array factories.
+pub async fn pool_at(
+    rpc: &RpcClient,
+    factory: Address,
+    index: u64,
+    block: u64,
+) -> anyhow::Result<Address> {
+    let mut call_data = selector(b"allPools(uint256)").to_vec();
+    call_data.extend_from_slice(&U256::from(index).to_be_bytes::<32>());
+    let data = rpc.call(factory, Bytes::from(call_data), block).await?;
+    decode_address(&data, 0)
+}
+
 /// `pool_count()` for registry-list factories (Curve NG).
 pub async fn registry_count(rpc: &RpcClient, factory: Address, block: u64) -> anyhow::Result<u64> {
     let data = rpc
@@ -199,6 +228,25 @@ pub async fn enumerate_pair_array(
         pairs.push(pair_at(rpc, factory, index as u64, block).await?);
     }
     Ok((pairs, truncated))
+}
+
+/// Enumerate Aerodrome/Velodrome V2 pool-array factories with the same hard
+/// budget semantics as pair arrays.
+pub async fn enumerate_pool_array(
+    rpc: &RpcClient,
+    factory: Address,
+    block: u64,
+    max_pools: usize,
+) -> anyhow::Result<(Vec<Address>, bool)> {
+    let declared = pool_count(rpc, factory, block).await?;
+    let declared_usize = usize::try_from(declared).unwrap_or(usize::MAX);
+    let budgeted = declared_usize.min(max_pools);
+    let truncated = budgeted < declared_usize;
+    let mut pools = Vec::with_capacity(budgeted);
+    for index in 0..budgeted {
+        pools.push(pool_at(rpc, factory, index as u64, block).await?);
+    }
+    Ok((pools, truncated))
 }
 
 /// Enumerate registry-list factories (`pool_count()` + `pool_list(uint256)`)
@@ -272,9 +320,9 @@ fn dex_type_for(protocol: &str) -> DexType {
 }
 
 /// Map resolved factory lists to only the protocols that have a usable
-/// exhaustive on-chain enumeration method (pair array or registry list).
-/// Lookup-only and unsupported families are deliberately absent instead of
-/// producing an empty success that could be mistaken for coverage.
+/// exhaustive on-chain enumeration method (pair array, pool array, or registry
+/// list). Lookup-only and unsupported families are deliberately absent instead
+/// of producing an empty success that could be mistaken for coverage.
 pub fn enumeration_calls(factories: &ResolvedFactories) -> Vec<FactoryEnumerationCall> {
     let mut calls = Vec::new();
     let mut push = |protocol: &'static str, addresses: &[Address]| {
@@ -282,7 +330,9 @@ pub fn enumeration_calls(factories: &ResolvedFactories) -> Vec<FactoryEnumeratio
         if support.exhaustive
             && matches!(
                 support.support,
-                EnumerationSupport::PairArray | EnumerationSupport::RegistryList
+                EnumerationSupport::PairArray
+                    | EnumerationSupport::PoolArray
+                    | EnumerationSupport::RegistryList
             )
         {
             for &factory in addresses {
@@ -301,10 +351,10 @@ pub fn enumeration_calls(factories: &ResolvedFactories) -> Vec<FactoryEnumeratio
     calls
 }
 
-/// Enumerate configured pair-array factories into provisional inventory rows.
-/// Failures are isolated per factory and preserve successful sibling results.
-/// Coverage is exhaustive only when every configured factory completed within
-/// its budget; any truncation or provider error downgrades the result.
+/// Enumerate configured pair/pool-array factories into provisional inventory
+/// rows. Failures are isolated per factory and preserve successful sibling
+/// results. Coverage is exhaustive only when every configured factory completed
+/// within its budget; any truncation or provider error downgrades the result.
 pub async fn enumerate_factories(
     rpc: &RpcClient,
     calls: &[FactoryEnumerationCall],
@@ -328,6 +378,9 @@ pub async fn enumerate_factories(
         let enumerated = match call.support.support {
             EnumerationSupport::PairArray if call.support.exhaustive => {
                 enumerate_pair_array(rpc, call.factory, block, budget.max_pairs_per_factory).await
+            }
+            EnumerationSupport::PoolArray if call.support.exhaustive => {
+                enumerate_pool_array(rpc, call.factory, block, budget.max_pairs_per_factory).await
             }
             EnumerationSupport::RegistryList if call.support.exhaustive => {
                 enumerate_registry_list(rpc, call.factory, block, budget.max_pairs_per_factory)
@@ -407,6 +460,9 @@ mod tests {
             curve.exhaustive,
             "implemented registry listing may claim exhaustive snapshot coverage"
         );
+        let solidly = support_for("solidly");
+        assert_eq!(solidly.support, EnumerationSupport::PoolArray);
+        assert!(solidly.exhaustive);
     }
 
     #[test]
@@ -505,6 +561,76 @@ mod tests {
         assert_eq!(complete.coverage, Coverage::Exhaustive);
         assert_eq!(complete.values.len(), 3);
         assert!(complete.errors.is_empty());
+    }
+
+    #[tokio::test]
+    async fn pool_array_enumeration_uses_all_pools_selectors() {
+        use serde_json::Value;
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(move |request: &wiremock::Request| {
+                let call: Value = serde_json::from_slice(&request.body).unwrap();
+                let id = call["id"].clone();
+                let method = call["method"].as_str().unwrap_or_default();
+                let result = if method == "eth_call" {
+                    let data = call["params"][0]["data"]
+                        .as_str()
+                        .or_else(|| call["params"][0]["input"].as_str())
+                        .unwrap_or_default();
+                    if data.starts_with("0xefde4e64") {
+                        // allPoolsLength() == 2
+                        serde_json::json!(format!("0x{:064x}", 2))
+                    } else {
+                        // allPools(uint256) -> 0x11 or 0x22 by index.
+                        let index = u64::from_str_radix(
+                            data.trim_start_matches("0x").get(8..).unwrap(),
+                            16,
+                        )
+                        .unwrap_or(0);
+                        let byte = if index == 0 { 0x11 } else { 0x22 };
+                        let address = hex::encode(Address::repeat_byte(byte).as_slice());
+                        serde_json::json!(format!("0x{}{}", "0".repeat(24), address))
+                    }
+                } else if method == "eth_chainId" {
+                    serde_json::json!("0x2105")
+                } else {
+                    serde_json::json!("0x100")
+                };
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": result,
+                }))
+            })
+            .mount(&server)
+            .await;
+
+        let uri = server.uri();
+        let rpc = crate::rpc::RpcClient::from_urls(&[uri.as_str()], 8453).unwrap();
+        rpc.with_provider_archive(&[true]).await;
+        let calls = vec![FactoryEnumerationCall {
+            factory: Address::repeat_byte(0x22),
+            protocol: "solidly",
+            support: support_for("solidly"),
+        }];
+
+        let result = enumerate_factories(
+            &rpc,
+            &calls,
+            100,
+            EnumerationBudget {
+                max_pairs_per_factory: 2,
+            },
+        )
+        .await;
+        assert_eq!(result.coverage, Coverage::Exhaustive, "{:?}", result.errors);
+        assert_eq!(result.values.len(), 2);
+        assert_eq!(result.values[0].address, Address::repeat_byte(0x11));
+        assert_eq!(result.values[1].address, Address::repeat_byte(0x22));
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
     }
 
     #[tokio::test]

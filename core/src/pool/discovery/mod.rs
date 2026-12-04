@@ -90,9 +90,16 @@ pub(crate) static CURVE_POOL_ADDED_TOPIC: LazyLock<B256> =
 pub(crate) static CURVE_POOL_DEPLOYED_TOPIC: LazyLock<B256> =
     LazyLock::new(|| keccak256(b"PoolDeployed(address)"));
 
-// Solidly-style PairCreated (bool stable, address pair) — Velodrome, Aerodrome, Equalizer, Thena
+// Solidly-style PairCreated (bool stable, address pair) — legacy Solidly V1, Equalizer, Thena
 pub(crate) static SOLIDLY_PAIR_CREATED_TOPIC: LazyLock<B256> =
     LazyLock::new(|| keccak256(b"PairCreated(address,address,bool,address)"));
+
+// Aerodrome/Velodrome V2 `PoolCreated` (verified against aerodrome-finance/
+// contracts `IPoolFactory.sol` and velodrome-finance/contracts): token0,
+// token1 and stable are indexed, non-indexed data is `(address pool,
+// uint256 allPoolsLength)`. Emitted by the currently configured factories.
+pub(crate) static SOLIDLY_POOL_CREATED_TOPIC: LazyLock<B256> =
+    LazyLock::new(|| keccak256(b"PoolCreated(address,address,bool,address,uint256)"));
 
 // Camelot PairCreated (address pair, uint256 fee, bool stable)
 pub(crate) static CAMELOT_PAIR_CREATED_TOPIC: LazyLock<B256> =
@@ -163,6 +170,7 @@ pub fn creation_event_topics() -> Vec<B256> {
         *CURVE_POOL_ADDED_TOPIC,
         *CURVE_POOL_DEPLOYED_TOPIC,
         *SOLIDLY_PAIR_CREATED_TOPIC,
+        *SOLIDLY_POOL_CREATED_TOPIC,
         *CAMELOT_PAIR_CREATED_TOPIC,
         *V4_INITIALIZE_TOPIC,
         *INF_CL_INITIALIZE_TOPIC,
@@ -933,6 +941,13 @@ pub fn decode_factory_creation_log(
             .or(config.v2_fee_override)
             .unwrap_or(30);
         return solidly::decode_solidly_pair_created(log, fee);
+    }
+    if topic0 == *SOLIDLY_POOL_CREATED_TOPIC && is_authority(config.solidly_factories) {
+        let fee = config
+            .solidly_fee_bps
+            .or(config.v2_fee_override)
+            .unwrap_or(30);
+        return solidly::decode_solidly_pool_created(log, fee);
     }
     if topic0 == *CAMELOT_PAIR_CREATED_TOPIC && is_authority(config.camelot_factories) {
         return camelot::decode_camelot_pair_created(log);
@@ -2544,6 +2559,19 @@ mod tests {
             (
                 make_log(
                     factory,
+                    vec![
+                        *SOLIDLY_POOL_CREATED_TOPIC,
+                        word(token0),
+                        word(token1),
+                        pool_type,
+                    ],
+                    [word(pool).as_slice(), &[0u8; 32][..]].concat(),
+                ),
+                pool,
+            ),
+            (
+                make_log(
+                    factory,
                     vec![*CAMELOT_PAIR_CREATED_TOPIC, word(token0), word(token1)],
                     {
                         let mut data = vec![0u8; 96];
@@ -2660,6 +2688,41 @@ mod tests {
             assert_eq!(decoded.creation_block, 1000);
             assert_eq!(decoded.factory, Some(factory));
         }
+    }
+
+    /// Aerodrome/Velodrome V2 `PoolCreated` has three indexed fields (token0,
+    /// token1, stable) and the pool address in the first data word. Guard the
+    /// indexed stable bit so it cannot be mistaken for the legacy layout.
+    #[test]
+    fn solidly_v2_pool_created_decodes_indexed_stable_and_pool_word() {
+        let factory = address!("1111111111111111111111111111111111111111");
+        let token0 = address!("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let token1 = address!("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+        let pool = address!("cccccccccccccccccccccccccccccccccccccccc");
+        let solidly_factories = [factory];
+        let mut cfg = all_factory_config();
+        cfg.solidly_factories = Some(&solidly_factories);
+
+        let mut stable = B256::ZERO;
+        stable[31] = 1;
+        let log = make_log(
+            factory,
+            vec![
+                *SOLIDLY_POOL_CREATED_TOPIC,
+                word(token0),
+                word(token1),
+                stable,
+            ],
+            [word(pool).as_slice(), &[0u8; 32][..]].concat(),
+        );
+
+        let (addr, decoded) = decode_factory_creation_log(&log, &cfg).unwrap();
+        assert_eq!(addr, pool);
+        assert_eq!(decoded.token0, token0);
+        assert_eq!(decoded.token1, token1);
+        assert_eq!(decoded.is_stable, Some(true));
+        assert_eq!(decoded.creation_block, 1000);
+        assert_eq!(decoded.factory, Some(factory));
     }
 
     /// Stage 2: draining the factory map must not lose multi-token metadata.
