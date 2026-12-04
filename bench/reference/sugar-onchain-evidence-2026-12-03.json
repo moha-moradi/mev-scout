@@ -1,0 +1,99 @@
+{
+  "date": "2026-12-03",
+  "tier": "A",
+  "completeness": "onchain_sugar_registry_enumeration",
+  "derivation": "Official Sugar `count()`/`all()` and FactoryRegistry `poolFactories()` + per-factory `allPoolsLength()` calls over public RPC. Not a full-history creation-event inventory; it reports the current registered pool set.",
+  "selectors": {
+    "count": "0x06661abd",
+    "all": "0x48523ff0",
+    "poolFactories": "0x06121cd5",
+    "allPoolsLength": "0xefde4e64"
+  },
+  "chains": [
+    {
+      "name": "base",
+      "chain_id": 8453,
+      "protocol": "aerodrome",
+      "block_number": 65562299,
+      "sugar": "0x69dD9db6d8f8E7d83887A704f447b1a584b599A1",
+      "sugar_code_bytes": 22335,
+      "sugar_count": 41958,
+      "sugar_all_sample": {
+        "length": 3,
+        "addresses": [
+          "0x723aef6543aece026a15662be4d3fb3424d502a9",
+          "0x2722c8f9b5e2ac72d1f225f8e8c990e449ba0078",
+          "0xaf58fdee432a104a932a899968d60f92838886cd"
+        ]
+      },
+      "registry": "0x5C3F18F06CC09CA1910767A34a20F771039E37C0",
+      "pool_factories": [
+        {
+          "factory": "0x420dd381b31aef6683db6b902084cb0ffece40da",
+          "all_pools_length": 30062
+        },
+        {
+          "factory": "0x5e7bb104d84c7cb9b682aac2f3d509f5f406809a",
+          "all_pools_length": 3703
+        },
+        {
+          "factory": "0xade65c38cd4849adba595a4323a8c7ddfe89716a",
+          "all_pools_length": 2318
+        },
+        {
+          "factory": "0xf8f2eb4940cfe7d13603dddd87f123820fc061ef",
+          "all_pools_length": 5875
+        }
+      ],
+      "factory_sum": 41958,
+      "sugar_minus_factory_sum": 0
+    },
+    {
+      "name": "optimism",
+      "chain_id": 10,
+      "protocol": "velodrome",
+      "block_number": 160352030,
+      "sugar": "0x347512180804A8B40AA7525AE932a31198F074aA",
+      "sugar_code_bytes": 22335,
+      "sugar_count": 1565,
+      "sugar_all_sample": {
+        "length": 3,
+        "addresses": [
+          "0x904f14f9ed81d0b0a40d8169b28592aac5687158",
+          "0x7a7f1187c4710010db17d0a9ad3fce85e6ecd90a",
+          "0x8134a2fdc127549480865fb8e5a9e8a8a95a54c5"
+        ]
+      },
+      "registry": "0xF4c67CdEAaB8360370F41514d06e32CcD8aA1d7B",
+      "pool_factories": [
+        {
+          "factory": "0xf1046053aa5682b4f9a81b5481394da16be5ff5a",
+          "all_pools_length": 1397
+        },
+        {
+          "factory": "0xcc0bddb707055e04e497ab22a59c2af4391cd12f",
+          "all_pools_length": 136
+        },
+        {
+          "factory": "0x31832f2a97fd20664d76cc421207669b55ce4bc0",
+          "all_pools_length": 58
+        },
+        {
+          "factory": "0x04625b046c69577efc40e6c0bb83cdbafab5a55f",
+          "all_pools_length": 167
+        },
+        {
+          "factory": "0x718e46d0962a66942e233760a8bd6038ce54edcd",
+          "all_pools_length": 0
+        },
+        {
+          "factory": "0xe13dd1fba721aa81a1826d9523ac9bc7d260c879",
+          "all_pools_length": 33
+        }
+      ],
+      "factory_sum": 1791,
+      "sugar_minus_factory_sum": -226
+    }
+  ],
+  "caveat": "Point-in-time current-state enumeration. Sugar `count()` can differ from the raw factory-length sum when launcher-created pools or root-placeholder factories are involved; each delta is recorded rather than reconciled away. Base matches exactly in this probe."
+}

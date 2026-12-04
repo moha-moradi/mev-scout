@@ -231,10 +231,10 @@ impl ChainName {
     pub fn default_solidly_factories(&self) -> Vec<&'static str> {
         match self {
             ChainName::Base => vec![
-                "0x8909Dc15e40173Ff4699343b6eB8132c0eE88a14", // Aerodrome
+                "0x420DD381b31aEf6683db6B902084cB0FFECe40Da", // Aerodrome V2
             ],
             ChainName::Optimism => vec![
-                "0x420DD381b31aEf6683db6B902084cB0FFECe40Da", // Velodrome V2
+                "0xF1046053aa5682b4F9a81b5481394DA16BE5FF5a", // Velodrome V2
             ],
             _ => vec![],
         }

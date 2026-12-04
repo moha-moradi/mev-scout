@@ -82,6 +82,21 @@ reachable but requires `x-lfj-api-key`, and Aerodrome/Velodrome are on-chain by
 design (sugar contracts, no hosted public API). Re-probing Curve and
 PancakeSwap does not change those access constraints.
 
+## Aerodrome / Velodrome sugar addendum (2026-12-03)
+
+The on-chain sugar path is now **collected**, not just documented:
+`bench/reference/sugar-onchain-evidence-2026-12-03.json` records Base/Aerodrome
+`sugar.count() = 41,958` and Optimism/Velodrome `sugar.count() = 1,565`, with
+decoded `all(3,0,0)` pool samples and per-factory `allPoolsLength()` values. On
+Base the registry factory sum (30,062 + 3,703 + 2,318 + 5,875) equals the sugar
+count exactly; on Optimism the −226 delta is recorded as an unresolved
+launcher/root-placeholder difference. The probe also found that the scanner's
+`solidly_factories` entries pointed at addresses with **no code**, and corrected
+them to `0x420DD381…` (Aerodrome) and `0xF1046053…` (Velodrome). Enumeration ABI
+(`allPoolsLength` vs `allPairsLength`) and creation-event ABI remain code
+follow-ups, so these venues are **verified-enumerable but not scanner-ingested**.
+Full detail: `docs/benchmarks/sugar-onchain-evidence-2026-12-03.md`.
+
 ## Caveats
 
 - These are official explorer/registry subsets, not independent full-universe

@@ -361,7 +361,10 @@ profit_stable_tokens = [
   "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", # USDC
   "0x4200000000000000000000000000000000000006", # WETH (no USDT/DAI majors)
 ]
-solidly_factories = ["0x8909Dc15e40173Ff4699343b6eB8132c0eE88a14"]
+# Aerodrome V2 PoolFactory (Base). Enumeration uses allPoolsLength()/allPools(uint256);
+# the creation-event topic/decoder still needs verification (see
+# docs/benchmarks/sugar-onchain-evidence-2026-12-03.md).
+solidly_factories = ["0x420DD381b31aEf6683db6B902084cB0FFECe40Da"]
 v4_pool_manager = "0x498581ff718922c3f8e6a244956af099b2652b2b"
 # Curve Stableswap Factory NG (Base).
 curve_factories = ["0xd2002373543Ce3527023C75e7518C274A51ce712"]
@@ -431,7 +434,10 @@ profit_stable_tokens = [
   "0x94b008aA00579c1307B0EF2c499aD98a8ce58e58", # USDT
   "0xDA10009cBd5D07dd0CeCc66161FC93D7c9000da1", # DAI
 ]
-solidly_factories = ["0x420DD381b31aEf6683db6B902084cB0FFECe40Da"]
+# Velodrome V2 PoolFactory (Optimism). Enumeration uses allPoolsLength()/allPools(uint256);
+# the creation-event topic/decoder still needs verification (see
+# docs/benchmarks/sugar-onchain-evidence-2026-12-03.md).
+solidly_factories = ["0xF1046053aa5682b4F9a81b5481394DA16BE5FF5a"]
 curve_factories = ["0x5eeE3091f747E60a045a2E715a4c71e600e31F6E"]
 v4_pool_manager = "0x9a13f98cb987694c9f086b1f5eb990eea8264ec3"
 pendle_factory = "0x95a937f7064C75C6Bc257160088C0a9D58cca333"
