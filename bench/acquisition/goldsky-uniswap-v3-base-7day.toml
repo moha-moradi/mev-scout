@@ -1,0 +1,28 @@
+﻿chain = "base"
+output = "table"
+db_path = "bench/acquisition/goldsky-uniswap-v3-base-7day.sqlite"
+
+# RPC only used for local head/validation plumbing; Goldsky provides bootstrap rows.
+rps_limit = 5.0
+rpc_urls = ["https://base.drpc.org"]
+rpc_rps = [5.0]
+
+[discover]
+source = "remote"
+health_check = false
+validate_onchain = false
+resolve_remote_metadata = false
+min_tvl = 0.0
+max_pools = 5000
+
+[[discover.remote_sources]]
+name = "goldsky-uniswap-v3-base-7day-poolcreated"
+url = "https://api.goldsky.com/api/public/project_cmxa50n8s3bpu01vt47948ein/subgraphs/uniswap-v3-base_7day/1.0.0/gn"
+pools_path = "data.poolCreateds"
+address_field = "pool"
+token0_field = "token0"
+token1_field = "token1"
+dex_hint = "uniswap_v3"
+query = """
+{ poolCreateds(first: 1000, orderBy: block_number, orderDirection: desc) { pool token0 token1 fee tickSpacing block_number } }
+"""
