@@ -1,0 +1,24 @@
+{
+  "requested_pools": 107,
+  "built_pools": 107,
+  "build_ms": 0,
+  "manager_estimated_bytes": 96568,
+  "process_heap_allocated_bytes": 143090,
+  "process_rss_bytes": 4112384,
+  "process_peak_rss_bytes": 4116480,
+  "budget_mb": 16,
+  "deferred_pools": 0,
+  "remaining_pools": 107,
+  "remaining_manager_estimated_bytes": 96568,
+  "remaining_process_heap_allocated_bytes": 143114,
+  "remaining_process_rss_bytes": 4120576,
+  "remaining_process_peak_rss_bytes": 4120576,
+  "universe_source": "real_snapshot_replicated",
+  "snapshot_pools": 107,
+  "snapshot_kind_mix": {
+    "v2": 77,
+    "v3": 30
+  },
+  "replicas": 1,
+  "caveat": "Process heap is allocator-tracked. RSS fields are native OS working-set/RSS counters where available. Manager bytes are a structural estimate used by the Live guard. A real-snapshot universe replicates a small committed inventory to the requested size, preserving its venue/fee/tick mix but not representing a full-universe inventory."
+}

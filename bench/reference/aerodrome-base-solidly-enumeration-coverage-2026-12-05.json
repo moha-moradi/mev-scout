@@ -1,0 +1,30 @@
+{
+  "chain_id": 8453,
+  "inventory_pools": 30104,
+  "quoteable_pools": 0,
+  "simulation_ready_pools": 0,
+  "execution_ready_pools": 0,
+  "references": [
+    {
+      "path": "bench/reference/aerodrome-base-solidly-enumeration-2026-12-05.json",
+      "tier": "A",
+      "completeness": "canonical_factory_enumeration_snapshot",
+      "families": {
+        "solidly": 30065
+      },
+      "incremental_yield": 30065,
+      "coverage": {
+        "reference_pools": 30065,
+        "matched": 30065,
+        "missing": 0,
+        "additional": 39,
+        "pool_recall": 1.0,
+        "tvl_weighted_coverage": null,
+        "quoteable_coverage": 0.0,
+        "simulation_ready_coverage": 0.0,
+        "execution_ready_coverage": 0.0
+      }
+    }
+  ],
+  "overlap": []
+}

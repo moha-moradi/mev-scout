@@ -1,0 +1,22 @@
+{
+  "date_captured": "2026-12-05T11:54:53+03:30",
+  "source_kind": "ui_page_sample",
+  "tier": "C",
+  "completeness": "ui_visible_pools_sample_not_exhaustive",
+  "url": "https://dapp.quickswap.exchange/liquidity?chainId=137",
+  "chain": "polygon",
+  "chain_id": 137,
+  "method": "Opened page in in-app browser and extracted visible row text from DOM (Deposit-button row containers). No clear JSON pool-list endpoint was observed in browser network capture during this sample.",
+  "evidence": {
+    "page_title": "Explore Liquidity Pools & Earn Trading Fees | QuickSwap",
+    "visible_deposit_buttons": 60,
+    "sample_rows_text": [
+      "DAI/LGNSv2TVL$13.22MFees 24H$807.5Volume 24H$269.2KAPR2.229%Deposit",
+      "USDC.e/ETHv2TVL$1.728MFees 24H$2.759KVolume 24H$919.6KAPR58.275%Deposit",
+      "USDC.e/MAIv2TVL$634.1KFees 24H$1.929Volume 24H$642.9APR0.111%Deposit",
+      "USDC.e/USDTv2TVL$599.5KFees 24H$50.66Volume 24H$16.89KAPR3.085%Deposit",
+      "WPOL/USDC.ev2TVL$476.9KFees 24H$231.4Volume 24H$77.12KAPR17.708%Deposit"
+    ]
+  },
+  "caveat": "UI page sample only (visible/paginated/ranked UI), not a canonical full inventory. Pool identifiers/contract addresses were not exposed in the sampled DOM text. UI structure and values are volatile. Suitable only for sanity-check; not Tier A and not a substitute for official API/on-chain enumeration."
+}
