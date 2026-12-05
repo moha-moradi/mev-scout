@@ -25,6 +25,4 @@ node_modules/
 package-lock.json
 mev-scout.hunt-*.toml
 
-
-bench/cache/
 __pycache__/
