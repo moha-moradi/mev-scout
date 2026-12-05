@@ -1,0 +1,105 @@
+﻿{
+  "kind": "exhaustive_per_factory_snapshot_manifest",
+  "generated_at": "2026-12-05",
+  "status": "scope_limited",
+  "claim_boundary": "Each entry is exhaustive only for the named factory pool array at the frozen head. This manifest is not a multi-chain full-universe pool inventory and not missed-event/continuous-discovery completeness evidence.",
+  "entries": [
+    {
+      "id": "aerodrome-base-solidly-v2-factory-2026-12-05",
+      "chain": "base",
+      "chain_id": 8453,
+      "protocol": "aerodrome_v2",
+      "family": "solidly",
+      "factory": "0x420dd381b31aef6683db6b902084cb0ffece40da",
+      "tier": "A",
+      "completeness": "canonical_factory_enumeration_snapshot",
+      "enumeration_method": "allPoolsLength() + allPools(uint256) at frozen head, scoped to solidly",
+      "frozen_head": {
+        "block_number": 66291621,
+        "block_hash": "0x88534ff045c242848c9571ba8251e78b067d4b7c98f28a3ca246b4a6b1edd5a2"
+      },
+      "counts": {
+        "onchain_all_pools_length": 30065,
+        "enumerated": 30065,
+        "exhaustive": true,
+        "count_matches_onchain_length": true
+      },
+      "integrity": {
+        "order": "allPools_index",
+        "address_list_sha256": "8a78710cdc50f433f5f34daa5eed6db153ac1670fdbba27c5f6925bb972f1d8d",
+        "spot_checks_verified_against_eth_call": true,
+        "spot_checks": [
+          {"index": 0, "address": "0x723aef6543aece026a15662be4d3fb3424d502a9"},
+          {"index": 15032, "address": "0xc9f871a6f371e02d1d8fee18af7b097b5574d6b7"},
+          {"index": 30064, "address": "0x8c7e142cac50eedabc29a403f7377212e998eeda"}
+        ]
+      },
+      "evidence": {
+        "snapshot": "bench/reference/aerodrome-base-solidly-enumeration-2026-12-05.json",
+        "coverage": "bench/reference/aerodrome-base-solidly-enumeration-coverage-2026-12-05.json",
+        "report": "docs/benchmarks/pool-coverage-aerodrome-base-solidly-enumeration-2026-12-05.md"
+      },
+      "caveats": [
+        "Exhaustive only for Aerodrome V2 Base PoolFactory allPools array (solidly family) at the frozen head.",
+        "Provisional enumeration evidence only (no token metadata/created_block from enumeration); not Quoteable/Simulation-ready/Execution-ready.",
+        "Other Base factory families intentionally excluded; not a full-universe all-DEX Base inventory.",
+        "Run included a small receipts scan side effect (66291611..66291621); snapshot itself is the factory enumeration."
+      ]
+    },
+    {
+      "id": "velodrome-optimism-solidly-v2-factory-2026-12-05",
+      "chain": "optimism",
+      "chain_id": 10,
+      "protocol": "velodrome_v2",
+      "family": "solidly",
+      "factory": "0xf1046053aa5682b4f9a81b5481394da16be5ff5a",
+      "tier": "A",
+      "completeness": "canonical_factory_enumeration_snapshot",
+      "enumeration_method": "allPoolsLength() + allPools(uint256) at frozen head, scoped to solidly",
+      "frozen_head": {
+        "block_number": 160426391,
+        "block_hash": null
+      },
+      "counts": {
+        "onchain_all_pools_length": 1397,
+        "enumerated": 1397,
+        "exhaustive": true,
+        "count_matches_onchain_length": true
+      },
+      "integrity": {
+        "order": "allPools_index",
+        "address_list_sha256": "9e7df382a9a0432541b140a662d95531239ec53fe71b0c540d251c692a50cc9c",
+        "spot_checks_verified_against_eth_call": true,
+        "spot_check_rpc": "https://optimism.drpc.org",
+        "spot_checks": [
+          {"index": 0, "address": "0x585af0b397ac42dbef7f18395426bf878634f18d"},
+          {"index": 698, "address": "0x30162a70b4e803742a69165a01e60648fcd02f3a"},
+          {"index": 1396, "address": "0x0abae5d075b44880793b26b95c234940d0986b25"}
+        ]
+      },
+      "evidence": {
+        "snapshot": "bench/reference/velodrome-optimism-solidly-enumeration-2026-12-05.json",
+        "coverage": "bench/reference/velodrome-optimism-solidly-enumeration-coverage-2026-12-05.json",
+        "report": "docs/benchmarks/pool-coverage-velodrome-optimism-solidly-enumeration-2026-12-05.md"
+      },
+      "caveats": [
+        "Exhaustive only for Velodrome V2 Optimism PoolFactory allPools array (solidly family) at the frozen head.",
+        "Provisional enumeration evidence only (no token metadata/created_block from enumeration); not Quoteable/Simulation-ready/Execution-ready.",
+        "Other Optimism factory families intentionally excluded; not a full-universe all-DEX Optimism inventory.",
+        "PublicNode served discovery/enumeration, but historical eth_call spot checks at this block required a token on PublicNode; spot checks were independently verified via https://optimism.drpc.org at the same block.",
+        "Run included a small receipts scan side effect (160426390..160426391); snapshot itself is the factory enumeration.",
+        "This closes the exhaustive-per-factory snapshot gap for this factory; it does not measure missed-event recall on Optimism creation windows."
+      ]
+    }
+  ],
+  "related_context": [
+    {
+      "path": "docs/benchmarks/sugar-onchain-evidence-2026-12-03.md",
+      "note": "On-chain sugar/registry evidence (Base count matched factory sum exactly; Optimism had an unresolved -226 delta hypothesis). Context only; not a per-factory exhaustive snapshot manifest."
+    },
+    {
+      "path": "docs/benchmarks/pool-coverage-aerodrome-base-creation-window-2026-12-04.md",
+      "note": "Bounded Base creation-window recall (5/5) and bounded live enumeration proof. Window-scoped, not exhaustive snapshot."
+    }
+  ]
+}
