@@ -288,19 +288,35 @@ impl RpcClient {
 
     /// Build a shared `reqwest::Client` with gzip compression, TCP nodelay, and a request timeout.
     ///
+    /// A user-agent is mandatory: public gateways (Cloudflare in front of
+    /// publicnode/dRPC) answer header-less requests with HTTP 403 "error code:
+    /// 1010", which the retry loop can only report as "all RPC providers
+    /// exhausted".
+    ///
     /// `MEV_SCOUT_FORCE_IPV4=1` binds the local socket to an IPv4 address so
     /// reqwest only dials IPv4 destinations. Some hosts advertise IPv6 in the
     /// resolver while the v6 route is actually dead (VPNs, sandboxes, some
     /// corporate networks): reqwest then picks the v6 AAAA first and aborts
     /// with `tls handshake eof` even though IPv4 works (curl, which prefers
     /// IPv4, is unaffected). Default is off — IPv6 remains available.
+    ///
+    /// `MEV_SCOUT_HTTP1_ONLY=1` pins the client to HTTP/1.1. Cloudflare in
+    /// front of publicnode resets an HTTP/2 connection after a few hundred
+    /// multiplexed JSON-RPC POSTs; every in-flight batch then fails with
+    /// "error sending request"/"error decoding response body" and the run
+    /// records the chunks as skipped. One request per connection (HTTP/1.1)
+    /// is what curl/urllib do and stays within the gateway's limits.
     fn build_http_client() -> anyhow::Result<reqwest::Client> {
         let mut builder = reqwest::Client::builder()
             .gzip(true)
             .tcp_nodelay(true)
+            .user_agent("mev-scout/0.1")
             .timeout(std::time::Duration::from_secs(HTTP_TIMEOUT_SECS));
         if std::env::var("MEV_SCOUT_FORCE_IPV4").as_deref() == Ok("1") {
             builder = builder.local_address(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED));
+        }
+        if std::env::var("MEV_SCOUT_HTTP1_ONLY").as_deref() == Ok("1") {
+            builder = builder.http1_only();
         }
         builder
             .build()
