@@ -247,6 +247,23 @@ fn migration_preserves_every_legacy_row_without_auto_admission() {
         )
         .unwrap();
     assert_eq!(ready, 0, "migration must not admit any legacy row to Live");
+
+    let archived_count: String = conn
+        .query_row(
+            "SELECT value FROM registry_meta WHERE key = 'legacy_v13_row_count'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(archived_count, rows.len().to_string());
+    let payload_hash: String = conn
+        .query_row(
+            "SELECT value FROM registry_meta WHERE key = 'legacy_v13_payload_hash'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(payload_hash.len(), 66, "0x-prefixed keccak256 digest");
 }
 
 #[test]
@@ -595,6 +612,18 @@ fn adapter_writes_preserve_authority_precedence() {
     assert_eq!(
         observations, 2,
         "conflicting evidence is appended, not replaced"
+    );
+    let conflict: i64 = conn
+        .query_row(
+            "SELECT conflict FROM pool_observation
+             WHERE pool_key = ?1 AND authority = 'external'",
+            params![PoolKey::from_pool_info(43114, &onchain).to_string()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        conflict, 1,
+        "lower-authority disagreement must be flagged, not silently accepted"
     );
 }
 

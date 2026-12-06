@@ -171,7 +171,16 @@ fn hex_bytes(bytes: &[u8]) -> String {
 }
 
 fn parse_hex(value: &str, expected: usize, what: &str) -> anyhow::Result<Vec<u8>> {
-    let stripped = value.strip_prefix("0x").unwrap_or(value);
+    // The canonical text form is fixed-width, lowercase and 0x-prefixed.
+    // Accepting looser spellings here would make round-trips ambiguous.
+    let stripped = value
+        .strip_prefix("0x")
+        .filter(|_| !value.starts_with("0X"))
+        .ok_or_else(|| anyhow::anyhow!("{what} must be 0x-prefixed"))?;
+    anyhow::ensure!(
+        stripped == stripped.to_ascii_lowercase(),
+        "{what} must be lowercase hex"
+    );
     anyhow::ensure!(
         stripped.len() == expected * 2,
         "{what} must be {expected} bytes, got {} hex chars",
@@ -296,5 +305,16 @@ mod tests {
         assert!("43114:evm_pool_address:0x1234".parse::<PoolKey>().is_err());
         assert!("43114:unknown:0x00".parse::<PoolKey>().is_err());
         assert!("43114:evm_singleton_pool:0x11".parse::<PoolKey>().is_err());
+        // Missing/wrong prefix and uppercase hex are not canonical text.
+        assert!(
+            "43114:evm_pool_address:abababababababababababababababababababab"
+                .parse::<PoolKey>()
+                .is_err()
+        );
+        assert!(
+            "43114:evm_pool_address:0xABABABABABABABABABABABABABABABABABABABAB"
+                .parse::<PoolKey>()
+                .is_err()
+        );
     }
 }

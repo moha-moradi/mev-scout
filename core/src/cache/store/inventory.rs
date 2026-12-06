@@ -135,6 +135,11 @@ impl super::SqliteStore {
                 "provisional"
             };
             let validation = if rank >= 3 { "observed" } else { "unverified" };
+            // Contract §5.3(2): a lower-authority observation that disagrees
+            // with the current highest-authority row is still appended, but it
+            // is flagged so operators can inspect the dispute. It never
+            // overwrites identity or readiness.
+            let conflict = lower_authority_disagrees(&conn, obs, rank)?;
             // Decision 10.4: advance the registry version on reorgs and on
             // material status upgrades. The upserts below are monotonic, so
             // repeated evidence at the same state is a metadata refinement
@@ -213,9 +218,9 @@ impl super::SqliteStore {
                 "INSERT OR IGNORE INTO pool_observation
                  (pool_key, event_key, chain_id, source, method, authority, run_id,
                   endpoint, block_number, block_hash, tx_hash, log_index,
-                  observed_at, raw_identifier, payload_json)
+                  observed_at, raw_identifier, payload_json, conflict)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
-                         ?13, ?14, ?15)",
+                         ?13, ?14, ?15, ?16)",
                 params![
                     key_text,
                     event_key,
@@ -232,6 +237,7 @@ impl super::SqliteStore {
                     observed_at,
                     obs.raw_identifier,
                     obs.payload_json,
+                    conflict as i64,
                 ],
             )?;
             // Resolve by event_key instead of `last_insert_rowid()`: an
@@ -722,6 +728,130 @@ fn authority_rank(authority: &str) -> i64 {
         "external" => 1,
         _ => 0,
     }
+}
+
+/// Is this observation lower-authority evidence that contradicts the current
+/// accepted row? Unknown/zero values are treated as "no claim", not as a
+/// disagreement, so provisional rows do not create false conflicts.
+fn lower_authority_disagrees(
+    conn: &Connection,
+    obs: &Observation<'_>,
+    rank: i64,
+) -> anyhow::Result<bool> {
+    let existing: Option<(
+        i64,
+        Vec<u8>,
+        Vec<u8>,
+        i64,
+        i64,
+        i64,
+        Option<Vec<u8>>,
+        Option<Vec<u8>>,
+        Option<Vec<u8>>,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+    )> = conn
+        .query_row(
+            "SELECT authority_rank, token0, token1, fee, dex_type, creation_block,
+                    pool_id, factory, hook_address, is_stable, balancer_pool_type,
+                    tick_spacing, bin_step
+             FROM pool_legacy_snapshot WHERE address = ?1",
+            params![obs.legacy.address.as_slice().to_vec()],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
+                    row.get(8)?,
+                    row.get(9)?,
+                    row.get(10)?,
+                    row.get(11)?,
+                    row.get(12)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((
+        existing_rank,
+        existing_token0,
+        existing_token1,
+        existing_fee,
+        existing_dex_type,
+        existing_creation_block,
+        existing_pool_id,
+        existing_factory,
+        existing_hook,
+        existing_is_stable,
+        existing_balancer_type,
+        existing_tick_spacing,
+        existing_bin_step,
+    )) = existing
+    else {
+        return Ok(false);
+    };
+    if rank >= existing_rank {
+        return Ok(false);
+    }
+
+    let new = obs.legacy;
+    let both_known = |a: Option<&[u8]>, b: Option<&[u8]>| -> bool {
+        matches!((a, b), (Some(a), Some(b)) if a != b)
+    };
+    let token_disagrees = (!new.token0.is_zero()
+        && existing_token0.as_slice() != new.token0.as_slice())
+        || (!new.token1.is_zero() && existing_token1.as_slice() != new.token1.as_slice());
+    let fee_disagrees = new.fee != 0 && existing_fee != 0 && existing_fee != new.fee as i64;
+    let dex_disagrees = new.dex_type != crate::dex_type::DexType::Unknown
+        && existing_dex_type != new.dex_type as i64;
+    let block_disagrees =
+        new.creation_block != 0 && existing_creation_block != new.creation_block as i64;
+    let pool_id_disagrees = both_known(
+        existing_pool_id.as_deref(),
+        new.pool_id.as_ref().map(|v| v.as_slice()),
+    );
+    let factory_disagrees = both_known(
+        existing_factory.as_deref(),
+        new.factory.as_ref().map(|v| v.as_slice()),
+    );
+    let hook_disagrees = both_known(
+        existing_hook.as_deref(),
+        new.hook_address.as_ref().map(|v| v.as_slice()),
+    );
+    let is_stable_disagrees = matches!(
+        (existing_is_stable, new.is_stable),
+        (Some(a), Some(b)) if (a != 0) != b
+    );
+    let balancer_type_disagrees = matches!(
+        (existing_balancer_type, new.balancer_pool_type),
+        (Some(a), Some(b)) if a != b as i64
+    );
+    let tick_disagrees = matches!(
+        (existing_tick_spacing, new.tick_spacing),
+        (Some(a), Some(b)) if a != b as i64
+    );
+    let bin_step_disagrees = matches!(
+        (existing_bin_step, new.bin_step),
+        (Some(a), Some(b)) if a != b as i64
+    );
+
+    Ok(token_disagrees
+        || fee_disagrees
+        || dex_disagrees
+        || block_disagrees
+        || pool_id_disagrees
+        || factory_disagrees
+        || hook_disagrees
+        || is_stable_disagrees
+        || balancer_type_disagrees
+        || tick_disagrees
+        || bin_step_disagrees)
 }
 
 fn refresh_snapshot(

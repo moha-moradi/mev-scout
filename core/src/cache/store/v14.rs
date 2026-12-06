@@ -4,6 +4,7 @@
 //! current readers see `pool_info` as a read-only view over
 //! `pool_legacy_snapshot`; writes go through `InventoryWriter`.
 
+use alloy::primitives::keccak256;
 use anyhow::Context;
 use rusqlite::{params, Connection};
 
@@ -373,6 +374,31 @@ pub(super) fn migrate_v13_to_v14(conn: &Connection, chain_id: u64) -> anyhow::Re
         } else {
             Vec::new()
         };
+
+        if already_imported == 0 {
+            // §6.1 audit trail: the migration log records both the number of
+            // archived rows and a deterministic hash of their payloads.
+            let mut sorted: Vec<&super::PoolInfo> = pools.iter().collect();
+            sorted.sort_by_key(|pool| pool.address);
+            let mut payload_bytes = Vec::new();
+            for pool in &sorted {
+                let payload = serde_json::to_vec(pool)
+                    .context("serialize legacy pool row for migration hash")?;
+                payload_bytes.extend_from_slice(&(payload.len() as u64).to_be_bytes());
+                payload_bytes.extend_from_slice(&payload);
+            }
+            let digest = format!("0x{}", hex::encode(keccak256(&payload_bytes).as_slice()));
+            conn.execute(
+                "INSERT INTO registry_meta(key, value) VALUES ('legacy_v13_row_count', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![pools.len().to_string()],
+            )?;
+            conn.execute(
+                "INSERT INTO registry_meta(key, value) VALUES ('legacy_v13_payload_hash', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![digest],
+            )?;
+        }
 
         let observed_at = now_string();
         for pool in &pools {
