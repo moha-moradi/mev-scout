@@ -8,7 +8,6 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 
 use alloy::primitives::{address, Address, B256, U256};
 
@@ -87,7 +86,6 @@ fn test_context() -> BlockContext {
         chain: "test".to_string(),
         pool_tokens: HashMap::new(),
         pool_dex: HashMap::new(),
-        v2_like_pools: Arc::new(HashSet::new()),
         lending_pools: HashSet::new(),
         comptroller_markets: HashSet::new(),
         liquidation_protocol_aliases: HashMap::new(),

@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 //! Receipt-log decoders for the explorer's forensic layer (narrowed scope).
 //!
 //! Works directly on `LogData` entries from `ReceiptData` (the bulk-receipt
@@ -14,19 +13,16 @@
 //!   Morpho Blue, LFJ/Trader Joe LB 2.0 and 2.1/2.2
 //! - oracle / reserve / rate-cache facts and GMX ADL signals (strategy tags)
 //!
-//! Legacy `jit` / `actions` decoders (V3 `Mint`/`Burn`, LB bins, LP-action
-//! facts) are masked dead code awaiting removal with the narrowed scope; no
-//! live classify pass consumes them.
+//! The narrowed scope removed the legacy `jit` / `actions` decoders (V3
+//! `Mint`/`Burn`, LB bins, LP-action facts); no classify pass consumes them.
 //!
 //! Swap token direction is resolved by pairing each swap log with the ERC-20
 //! Transfer legs that move tokens into/out of the pool in the same tx
 //! (registry-free, chain-generic). Pool-registry lookups can enrich later but
 //! are not required for classification.
-mod actions;
 mod aggregator;
 mod attach;
 mod flash_loan;
-mod jit;
 mod liquidation;
 mod sentinels;
 mod signals;
@@ -35,8 +31,6 @@ mod transfer;
 
 #[cfg(test)]
 mod tests;
-
-
 
 // Topic pins are consumed by `chain::events` tests and decode unit tests.
 #[allow(unused_imports)]
@@ -160,7 +154,6 @@ fn topic_families() -> &'static HashMap<B256, LogFamily> {
         table.insert(*COMPOUND_V3_BUY_COLLATERAL_TOPIC, LogFamily::BuyCollateral);
         table.insert(V3_MINT_TOPIC, LogFamily::V3Liquidity);
         table.insert(V3_BURN_TOPIC, LogFamily::V3Liquidity);
-        table.insert(*jit::V3_COLLECT_TOPIC, LogFamily::V3Liquidity);
         table.insert(*LB_DEPOSITED_TO_BINS_TOPIC, LogFamily::LbLiquidity);
         table.insert(*LB_WITHDRAWN_FROM_BINS_TOPIC, LogFamily::LbLiquidity);
         table.insert(LB_CLAIM_REWARDS_TOPIC, LogFamily::RewardClaim);

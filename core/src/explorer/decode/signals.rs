@@ -1,16 +1,15 @@
-//! Oracle, reserve, keeper, epoch, and GMX signal decoders.
-use crate::utils::{abi_word_address, topic_address};
+//! Oracle, reserve, epoch, and GMX signal decoders.
+use crate::utils::topic_address;
 use alloy::primitives::{B256, U256};
 
 use crate::chain::events::{
     AAVE_V3_RESERVE_DATA_UPDATED_TOPIC, BALANCER_TOKEN_RATE_CACHE_UPDATED_TOPIC,
-    CHAINLINK_ANSWER_UPDATED_TOPIC, CHAINLINK_LOG_TRIGGERED_TOPIC,
-    CHAINLINK_UPKEEP_PERFORMED_TOPIC, GELATO_EXEC_SUCCESS_TOPIC, GMX_ADL_STATE_UPDATED_HASH,
-    GMX_LIQUIDATE_POSITION_HASH, GMX_POSITION_IMPACT_POOL_DISTRIBUTED_HASH, NOTIFY_REWARD_TOPIC,
+    CHAINLINK_ANSWER_UPDATED_TOPIC, GMX_ADL_STATE_UPDATED_HASH, GMX_LIQUIDATE_POSITION_HASH,
+    GMX_POSITION_IMPACT_POOL_DISTRIBUTED_HASH, NOTIFY_REWARD_TOPIC,
 };
 use crate::data::LogData;
 use crate::explorer::types::{
-    EpochRewardFact, GmxEventFact, KeeperFact, OracleUpdateFact, RateCacheFact, ReserveDataFact,
+    EpochRewardFact, GmxEventFact, OracleUpdateFact, RateCacheFact, ReserveDataFact,
 };
 
 /// Decode Chainlink AggregatorV3 `AnswerUpdated` (plan P1.4 / mode A/B).
@@ -79,64 +78,6 @@ pub fn decode_reserve_data(log: &LogData) -> Option<ReserveDataFact> {
         // data: liquidityRate, stableBorrowRate, variableBorrowRate, …
         variable_borrow_rate: U256::from_be_slice(&log.data[64..96]),
     })
-}
-
-/// Decode Gelato Automate / Chainlink Automation keeper executions
-/// (plan P1.5 / mode A).
-///
-/// P&L basis `F` comes from the explicit fee field when present
-/// (`ExecSuccess.txFee`, `UpkeepPerformed.totalPayment`); `LogTriggered`
-/// carries no fee → fee stays `None` and residual `R` is left to transfers.
-pub fn decode_keeper(log: &LogData) -> Option<KeeperFact> {
-    let topic0 = *log.topics.first()?;
-
-    if topic0 == *GELATO_EXEC_SUCCESS_TOPIC {
-        // data: txFee, feeToken, execAddress, offset(execData), taskId, callSuccess
-        if log.data.len() < 192 {
-            return None;
-        }
-        let fee = U256::from_be_slice(&log.data[0..32]);
-        let fee_token = abi_word_address(&log.data, 1);
-        return Some(KeeperFact {
-            tx_index: 0,
-            log_index: 0,
-            protocol: "gelato",
-            emitter: log.address,
-            fee: Some(fee),
-            fee_token: Some(fee_token),
-        });
-    }
-
-    if topic0 == *CHAINLINK_UPKEEP_PERFORMED_TOPIC {
-        // topics: [sig, id, success]; data starts with totalPayment (uint96 word)
-        if log.topics.len() < 3 || log.data.len() < 32 {
-            return None;
-        }
-        return Some(KeeperFact {
-            tx_index: 0,
-            log_index: 0,
-            protocol: "chainlink_automation",
-            emitter: log.address,
-            fee: Some(U256::from_be_slice(&log.data[0..32])),
-            fee_token: None, // LINK / native settled off the event args
-        });
-    }
-
-    if topic0 == *CHAINLINK_LOG_TRIGGERED_TOPIC {
-        if log.topics.len() < 4 {
-            return None;
-        }
-        return Some(KeeperFact {
-            tx_index: 0,
-            log_index: 0,
-            protocol: "chainlink_automation",
-            emitter: log.address,
-            fee: None,
-            fee_token: None,
-        });
-    }
-
-    None
 }
 
 /// Decode Solidly/Pharaoh/Blackhole `NotifyReward` (plan P3.15 /).

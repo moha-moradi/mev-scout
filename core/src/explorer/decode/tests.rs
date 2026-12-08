@@ -9,7 +9,6 @@ use crate::chain::events::{
     V3_SWAP_TOPIC,
 };
 use crate::data::LogData;
-use crate::explorer::decode::jit::V3_COLLECT_TOPIC;
 use crate::explorer::types::{Amm, LegSource, SwapFact, TransferFact};
 use crate::pool::decoders::{
     LB_DEPOSITED_TO_BINS_TOPIC, SOLIDLY_SWAP_TOPIC, V3_BURN_TOPIC, V3_MINT_TOPIC,
@@ -28,10 +27,6 @@ fn word(v: u128) -> Vec<u8> {
     let mut b = [0u8; 32];
     b[16..].copy_from_slice(&v.to_be_bytes());
     b.to_vec()
-}
-
-fn hexdata(s: &str) -> Vec<u8> {
-    alloy::primitives::hex::decode(s).expect("valid hex")
 }
 
 /// LFJ `PackedUint128`: amountX in the low 16 bytes, amountY in the high 16.
@@ -356,7 +351,7 @@ fn liquidation_aave_v3_decodes() {
         liq.user,
         address!("dddddddddddddddddddddddddddddddddddddddd")
     );
-    // liquidator is not in the event â€” resolved to tx.from at classify time
+    // liquidator is not in the event — resolved to tx.from at classify time
     assert_eq!(
         liq.liquidator,
         address!("0000000000000000000000000000000000000000")
@@ -434,7 +429,7 @@ fn liquidation_compound_v2_nonindexed_data_layout() {
 
 /// P0.2 positive (آ mode A / آ): Compound V2 `LiquidateBorrow`
 /// emitted by a Benqi qiToken market shares topic0 with Compound, so only
-/// the emitter address identifies the protocol â€” the alias registry
+/// the emitter address identifies the protocol — the alias registry
 /// relabels it to `benqi`. Amounts (the `O` P&L inputs) are untouched.
 #[test]
 fn liquidation_benqi_market_relabels_to_benqi() {
@@ -444,7 +439,7 @@ fn liquidation_benqi_market_relabels_to_benqi() {
     data[24..32].copy_from_slice(&99u64.to_be_bytes()); // repayAmount
     data[44..64].copy_from_slice(address!("cccccccccccccccccccccccccccccccccccccccc").as_slice()); // cTokenCollateral
     data[88..96].copy_from_slice(&500u64.to_be_bytes()); // seizeTokens
-                                                         // qiAVAX â€” Benqi core market on Avalanche (43114).
+                                                         // qiAVAX — Benqi core market on Avalanche (43114).
     let l = log(
         address!("5c0401e81bc07ca70fad469b451682c0d747ef1c"),
         vec![*COMPOUND_V2_LIQUIDATE_BORROW_TOPIC, liquidator, borrower],
@@ -863,7 +858,7 @@ fn aggregator_dup_edge_removed_when_dex_pair_covers() {
             tick: None,
             owner: None,
         };
-    // Same Aâ†’B flow on a single pool: the DEX edge wins.
+    // Same A→B flow on a single pool: the DEX edge wins.
     let mut edges = vec![
         pair(Amm::Aggregator, router, src, dst, 1000, 990),
         pair(Amm::V2, pool, src, dst, 1000, 990),
@@ -872,7 +867,7 @@ fn aggregator_dup_edge_removed_when_dex_pair_covers() {
     assert_eq!(edges.len(), 1);
     assert_eq!(edges[0].amm, Amm::V2);
 
-    // Multi-hop Aâ†’Xâ†’B covers an Aâ†’B aggregator edge (2-hop chain).
+    // Multi-hop A→X→B covers an A→B aggregator edge (2-hop chain).
     let x = address!("cccccccccccccccccccccccccccccccccccccccc");
     let mut edges = vec![
         pair(Amm::Aggregator, router, src, dst, 1000, 980),
@@ -887,50 +882,6 @@ fn aggregator_dup_edge_removed_when_dex_pair_covers() {
     let mut edges = vec![pair(Amm::Aggregator, router, src, dst, 1000, 990)];
     dedup_aggregator_facts(&mut edges);
     assert_eq!(edges.len(), 1);
-}
-
-#[test]
-fn abi_u256_array_rejects_over_64_entries() {
-    // head word = relative offset 32, then length 65, then 65 zero words.
-    let mut data = vec![0u8; 32]; // offset word (rel = 0x20)
-    data[31] = 32;
-    data.extend_from_slice(&U256::from(65usize).to_be_bytes::<32>()); // len = 65
-    data.extend_from_slice(&[0u8; 65 * 32]);
-    assert!(
-        super::jit::decode_abi_u256_array(&data, 0).is_none(),
-        "arrays > 64 entries must be rejected, not truncated"
-    );
-    // exactly 64 still decodes
-    let mut ok = vec![0u8; 32];
-    ok[31] = 32; // offset word (rel = 0x20)
-    ok.extend_from_slice(&U256::from(64usize).to_be_bytes::<32>());
-    ok.extend_from_slice(&[0u8; 64 * 32]);
-    assert_eq!(
-        super::jit::decode_abi_u256_array(&ok, 0).map(|v| v.len()),
-        Some(64)
-    );
-}
-
-#[test]
-fn lb_amounts_rejects_over_64_entries() {
-    // word 0: ids offset (unused here); word 1: amounts offset = 64, then len.
-    let mut data = vec![0u8; 32];
-    data.extend_from_slice(&U256::from(64usize).to_be_bytes::<32>()); // amounts rel = 0x40
-    data.extend_from_slice(&U256::from(65usize).to_be_bytes::<32>()); // len = 65
-    data.extend_from_slice(&[0u8; 65 * 32]);
-    assert!(
-        super::jit::decode_lb_amounts_xy(&data).is_none(),
-        "amount arrays > 64 entries must be rejected, not truncated"
-    );
-    // exactly 64 still decodes
-    let mut ok = vec![0u8; 32];
-    ok.extend_from_slice(&U256::from(64usize).to_be_bytes::<32>());
-    ok.extend_from_slice(&U256::from(64usize).to_be_bytes::<32>());
-    ok.extend_from_slice(&[0u8; 64 * 32]);
-    assert_eq!(
-        super::jit::decode_lb_amounts_xy(&ok),
-        Some((U256::ZERO, U256::ZERO))
-    );
 }
 
 #[test]
@@ -993,7 +944,6 @@ fn dispatched_topics_are_unique_and_classified() {
         (*COMPOUND_V3_BUY_COLLATERAL_TOPIC, LogFamily::BuyCollateral),
         (V3_MINT_TOPIC, LogFamily::V3Liquidity),
         (V3_BURN_TOPIC, LogFamily::V3Liquidity),
-        (*V3_COLLECT_TOPIC, LogFamily::V3Liquidity),
         (*LB_DEPOSITED_TO_BINS_TOPIC, LogFamily::LbLiquidity),
         (*LB_WITHDRAWN_FROM_BINS_TOPIC, LogFamily::LbLiquidity),
         (LB_CLAIM_REWARDS_TOPIC, LogFamily::RewardClaim),
@@ -1022,5 +972,5 @@ fn dispatched_topics_are_unique_and_classified() {
             "topic0 {topic} misclassified"
         );
     }
-    assert_eq!(seen.len(), 52);
+    assert_eq!(seen.len(), 51);
 }

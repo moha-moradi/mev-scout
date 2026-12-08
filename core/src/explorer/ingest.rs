@@ -205,15 +205,10 @@ fn build_profit_priority(
     v
 }
 
-/// Token0/token1 map plus V2-like skim-eligible and epoch-venue pairs.
+/// Token0/token1 map plus per-pool DEX labels.
 #[derive(Debug, Clone, Copy)]
 pub struct PoolViews<'a> {
     pub tokens: &'a HashMap<Address, (Address, Address)>,
-    pub v2_like: &'a HashSet<Address>,
-    /// Pharaoh / Blackhole pools for plan P3.15.
-    pub epoch_venue: &'a HashSet<Address>,
-    /// Known V3-style pool fee tiers in bps (JIT fee capture).
-    pub fee_bps: &'a HashMap<Address, u32>,
     /// Pool → normalized DEX name for realized cross-DEX metadata.
     pub dex_name: &'a HashMap<Address, String>,
 }

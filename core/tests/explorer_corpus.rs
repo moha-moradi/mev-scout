@@ -842,9 +842,6 @@ async fn run_chain_corpus(chain: ChainName, rpc_url: &str) -> bool {
             &cfg,
             PoolViews {
                 tokens: &registry.tokens,
-                v2_like: &registry.v2_like,
-                epoch_venue: &registry.epoch_venue,
-                fee_bps: &registry.fee_bps,
                 dex_name: &registry.dex_name,
             },
             RangeRequest {
@@ -873,19 +870,11 @@ async fn run_chain_corpus(chain: ChainName, rpc_url: &str) -> bool {
 
 /// Every kind the classifier can emit, mirroring `MevKind::ALL`. A record run
 /// reports all of them — including the ones with a zero count, which is how an
-/// absent rare kind (`jit`) is confirmed absent rather than merely unlisted.
-/// Retired labels (`sandwich`, `frontrun`, `jit_arb`, `backrun`) are not
-/// emittable; a backrun is now an `arb_atomic` row carrying the `backrun` tag.
-const ALL_KINDS: &[&str] = &[
-    "arb_atomic",
-    "jit",
-    "liquidation",
-    "liquidity_add",
-    "liquidity_remove",
-    "reward_claim",
-    "skim",
-    "utility",
-];
+/// absent kind is confirmed absent rather than merely unlisted. Retired labels
+/// (`sandwich`, `frontrun`, `jit`, `jit_arb`, `skim`, `utility`, `backrun`, …)
+/// are not emittable; a backrun is now an `arb_atomic` row carrying the
+/// `backrun` tag.
+const ALL_KINDS: &[&str] = &["arb_atomic", "liquidation"];
 
 /// `MEV_SCOUT_RECORD=1` — report derived facts instead of asserting them.
 fn recording() -> bool {
@@ -1235,9 +1224,6 @@ async fn pinned_real_arb_hashes_reproduce_route_meta_and_pnl() -> anyhow::Result
             &cfg,
             PoolViews {
                 tokens: &registry.tokens,
-                v2_like: &registry.v2_like,
-                epoch_venue: &registry.epoch_venue,
-                fee_bps: &registry.fee_bps,
                 dex_name: &registry.dex_name,
             },
             RangeRequest {
@@ -1307,9 +1293,6 @@ async fn g01_real_arb_uses_protocol_identity_from_pool_labels() -> anyhow::Resul
         &cfg,
         PoolViews {
             tokens: &registry.tokens,
-            v2_like: &registry.v2_like,
-            epoch_venue: &registry.epoch_venue,
-            fee_bps: &registry.fee_bps,
             dex_name: &registry.dex_name,
         },
         RangeRequest {
@@ -1393,9 +1376,6 @@ async fn g05_hunt_dump_avax() -> anyhow::Result<()> {
             &cfg,
             PoolViews {
                 tokens: &registry.tokens,
-                v2_like: &registry.v2_like,
-                epoch_venue: &registry.epoch_venue,
-                fee_bps: &registry.fee_bps,
                 dex_name: &registry.dex_name,
             },
             RangeRequest {
@@ -1542,9 +1522,6 @@ async fn g05_seeded_mechanism_hashes_carry_expected_tags() -> anyhow::Result<()>
             &cfg,
             PoolViews {
                 tokens: &registry.tokens,
-                v2_like: &registry.v2_like,
-                epoch_venue: &registry.epoch_venue,
-                fee_bps: &registry.fee_bps,
                 dex_name: &registry.dex_name,
             },
             RangeRequest {

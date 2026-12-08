@@ -131,7 +131,6 @@ fn test_context() -> BlockContext {
         chain: "test".to_string(),
         pool_tokens: HashMap::new(),
         pool_dex: HashMap::new(),
-        v2_like_pools: std::sync::Arc::new(std::collections::HashSet::new()),
         lending_pools: std::collections::HashSet::new(),
         comptroller_markets: std::collections::HashSet::new(),
         liquidation_protocol_aliases: HashMap::new(),

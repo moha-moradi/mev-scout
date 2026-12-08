@@ -1,7 +1,8 @@
 //! Synthetic per-strategy scenario catalogue for the explorer strategy
 //! checklist (`docs/explorer_strategy_checklist.md`).
 //!
-//! One `#[test]` per scheduled item (P0.1–P3.16) plus the baseline kinds.
+//! One `#[test]` per scheduled item in the narrowed catalogue
+//! (`scenario_targets::STRATEGY_SCENARIO_TARGETS`) plus the baseline kinds.
 //! Each test builds a deterministic [`BlockInput`] — a positive fingerprint and,
 //! where the fingerprint has a plausible near-miss, a negative case — runs
 //! [`classify_block`], and asserts the emitted label/tag **and** the exact `pnl`

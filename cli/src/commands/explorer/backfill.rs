@@ -93,20 +93,9 @@ pub async fn cmd_backfill(
     let registry = load_pool_registry(config, &chain);
     let bc = config.effective_block_concurrency(chain, &setup.provider_configs);
     progress.log(&format!(
-        "Registry — {} token pairs, {} v2-like (skim), {} epoch venues",
-        registry.tokens.len(),
-        registry.v2_like.len(),
-        registry.epoch_venue.len()
+        "Registry — {} token pairs",
+        registry.tokens.len()
     ));
-    if registry.v2_like.is_empty() {
-        let unverified = registry.health.unverified_v2_like;
-        progress.log(&format!(
-            "WARNING: no skim-eligible V2 pools — {unverified} V2-family row(s) lack a verified \
-             factory; skim detection and epoch venue tags are disabled. On-chain discovery over \
-             pool creation blocks is required (`--discover-pools` only scans the index window); \
-             re-index with `--reclassify` afterwards."
-        ));
-    }
 
     progress.log(&format!(
         "Historical backfill — {chain} indexing {from}..={to} (~{span} blocks, resumable, concurrency={bc})"
@@ -118,9 +107,6 @@ pub async fn cmd_backfill(
         &cfg,
         PoolViews {
             tokens: &registry.tokens,
-            v2_like: &registry.v2_like,
-            epoch_venue: &registry.epoch_venue,
-            fee_bps: &registry.fee_bps,
             dex_name: &registry.dex_name,
         },
         RangeRequest {

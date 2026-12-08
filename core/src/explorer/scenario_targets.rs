@@ -73,26 +73,6 @@ pub const STRATEGY_SCENARIO_TARGETS: &[StrategyScenarioTarget] = &[
         seed_searcher: Some(address!("d2a82f1bb41a950ad24829b2f483b1b10f3569dd")),
         hunt: "corpus av-liquidation-block",
     },
-    StrategyScenarioTarget {
-        id: "baseline.jit",
-        label: "jit",
-        syn_test: "baseline_jit",
-        real: RealSeedStatus::Seeded,
-        seed_from: Some(97_783_274),
-        seed_to: Some(97_783_274),
-        seed_searcher: None,
-        hunt: "V3 Mint+Burn same owner/ticks with in-range swap",
-    },
-    StrategyScenarioTarget {
-        id: "baseline.skim",
-        label: "skim",
-        syn_test: "baseline_skim",
-        real: RealSeedStatus::Hunt,
-        seed_from: None,
-        seed_to: None,
-        seed_searcher: None,
-        hunt: "V2-like pair Transfer out without Swap/Sync/Mint/Burn; 2026-10-24 re-hunt 301 recent blocks: 0; AVAX 2026-10-25 (5001 blk, dwellir) 0",
-    },
     // ── P0 ─────────────────────────────────────────────────────────────
     StrategyScenarioTarget {
         id: "P0.1",
@@ -126,17 +106,6 @@ pub const STRATEGY_SCENARIO_TARGETS: &[StrategyScenarioTarget] = &[
     },
     // ── P1 ─────────────────────────────────────────────────────────────
     StrategyScenarioTarget {
-        id: "P1.1",
-        label: "interest_accrued",
-        syn_test: "p1_1_interest_accrual",
-        // Flag verified on Ethereum Morpho liq @ 26214788 (AVAX still Hunt).
-        real: RealSeedStatus::Hunt,
-        seed_from: None,
-        seed_to: None,
-        seed_searcher: None,
-        hunt: "LiquidationCall + ReserveDataUpdated lookback, no relevant AnswerUpdated (ETH verified @ 26214788)",
-    },
-    StrategyScenarioTarget {
         id: "P1.3",
         label: "long_tail",
         syn_test: "p1_3_long_tail",
@@ -156,16 +125,6 @@ pub const STRATEGY_SCENARIO_TARGETS: &[StrategyScenarioTarget] = &[
         seed_searcher: None,
         hunt: "LiquidationCall co-block with chainlink_feeds AnswerUpdated",
     },
-    StrategyScenarioTarget {
-        id: "P1.5",
-        label: "keeper",
-        syn_test: "p1_5_keeper_execution",
-        real: RealSeedStatus::Hunt,
-        seed_from: None,
-        seed_to: None,
-        seed_searcher: None,
-        hunt: "Gelato ExecSuccess or Chainlink UpkeepPerformed/LogTriggered",
-    },
     // ── P2 ─────────────────────────────────────────────────────────────
     StrategyScenarioTarget {
         id: "P2.3",
@@ -178,16 +137,6 @@ pub const STRATEGY_SCENARIO_TARGETS: &[StrategyScenarioTarget] = &[
         hunt: "flash_loan_liq with ≥2 flash providers in one tx (rare)",
     },
     // ── P3 ─────────────────────────────────────────────────────────────
-    StrategyScenarioTarget {
-        id: "P3.1",
-        label: "lb_bin_jit",
-        syn_test: "p3_1_lb_bin_jit",
-        real: RealSeedStatus::Hunt,
-        seed_from: None,
-        seed_to: None,
-        seed_searcher: None,
-        hunt: "LFJ/Pharaoh DLMM DepositedToBins+WithdrawnFromBins around swap",
-    },
     StrategyScenarioTarget {
         id: "P3.2",
         label: "rate_provider_staleness",
@@ -227,36 +176,6 @@ pub const STRATEGY_SCENARIO_TARGETS: &[StrategyScenarioTarget] = &[
         seed_to: None,
         seed_searcher: None,
         hunt: "G-05 2026-11-24 hunt: 0 fot_arb hits in 95681722..=95682322 (explicit negative, 1117 arbs scanned); rare, not a deletion signal",
-    },
-    StrategyScenarioTarget {
-        id: "P3.13",
-        label: "claim_and_sell",
-        syn_test: "p3_13_claim_and_sell",
-        real: RealSeedStatus::Seeded,
-        seed_from: Some(97_781_738),
-        seed_to: Some(97_781_738),
-        seed_searcher: None,
-        hunt: "Transfer from 0x0 + same-tx swap selling claimed token",
-    },
-    StrategyScenarioTarget {
-        id: "P3.15",
-        label: "epoch_transition",
-        syn_test: "p3_15_epoch_transition",
-        real: RealSeedStatus::Hunt,
-        seed_from: None,
-        seed_to: None,
-        seed_searcher: None,
-        hunt: "G-05 2026-11-24 hunt: 0 hits in 95681722..=95682322 (explicit negative, 1117 arbs scanned); NotifyReward + both cycle legs still required",
-    },
-    StrategyScenarioTarget {
-        id: "P3.16",
-        label: "savax_rate_arb",
-        syn_test: "p3_16_savax_rate_arb",
-        real: RealSeedStatus::Seeded,
-        seed_from: Some(95_682_059),
-        seed_to: Some(95_682_059),
-        seed_searcher: None,
-        hunt: "G-05 2026-11-24 hunt: 1 hit in 95681722..=95682322; pinned tx 0xb77e1291… (tag savax_rate_arb, confidence Exact)",
     },
 ];
 
@@ -304,10 +223,12 @@ mod tests {
         ids.sort_unstable();
         ids.dedup();
         assert_eq!(ids.len(), n, "duplicate strategy scenario ids");
-        // 21 rows after the sandwich/frontrun kind, bundler, and bad-debt tag
-        // retirements; a backrun is now a tag on baseline.arb, not a separate
-        // baseline row.
-        assert!(n >= 21, "expected full baseline+P0–P3 catalogue");
+        // 13 rows after the sandwich/frontrun kind, bundler, bad-debt tag, and
+        // ArbAtomic+Liquidation narrowing retirements (jit, skim, interest
+        // accrual, keeper, lb_bin_jit, claim_and_sell, epoch_transition,
+        // savax_rate_arb); a backrun is now a tag on baseline.arb, not a
+        // separate baseline row.
+        assert!(n >= 13, "expected full baseline+P0–P3 catalogue");
     }
 
     #[test]
