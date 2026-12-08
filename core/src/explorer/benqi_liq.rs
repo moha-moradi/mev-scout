@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! Convert Benqi / Compound-V2 liquidation amounts off qiToken units before USD.
 //!
 //! `LiquidateBorrow` stores:

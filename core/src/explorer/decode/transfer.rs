@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! ERC-20 Transfer and UniV2 Sync/Mint/Burn exclusion facts.
 use crate::utils::topic_address;
 use alloy::primitives::U256;

@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! Virtual MEV execution: flash-arb calldata, revm, Anvil fork.
 //!
 //! Opt-in from `live` via `--exec`. The default stays `none`, which keeps the

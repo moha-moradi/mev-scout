@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! Backtest orchestration — replays blocks through revm and runs all MEV detection strategies.
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};

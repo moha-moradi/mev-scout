@@ -14,13 +14,10 @@
 //! `profit` (balance-delta accounting, gas, USD) → `store` (SQLite facts) →
 //! `query` (revenue-report / index CLI surface).
 //!
-//! Classification passes (in `classify`), applied per block in priority order:
-//! liquidations, UniV2 `skim()` capture (`Skim`), atomic-arbitrage cycles
-//! (`ArbAtomic`, Exact only), keeper / claim-and-sell (`Utility`, with
-//! `subkind`), and narrowly-intersected JIT liquidity (`Jit`).
+//! Classification passes (in `classify`), applied per block: liquidations
+//! (incl. BuyCollateral), atomic-arbitrage cycles (`ArbAtomic`, Exact only).
 //! A causal backrun is an `ArbAtomic` carrying the `backrun` tag, not a separate
-//! kind. Kinds are mutually exclusive by priority (`Liquidation` > `Jit` >
-//! `Skim` > `ArbAtomic` > `Utility`).
+//! kind. Kinds are mutually exclusive by priority (`Liquidation` > `ArbAtomic`).
 //! Costs are netted per op: gas (wei × effective price → USD via native price)
 //! and any flash-loan fee (USD via borrowed token price).
 //! The atomic-arb pass requires a closed multi-pool swap cycle with flow
@@ -36,7 +33,6 @@ pub(crate) mod decode;
 pub(crate) mod golden;
 pub mod ingest;
 pub(crate) mod interest_attr;
-pub(crate) mod jit_accounting;
 pub(crate) mod pricing;
 pub mod profit;
 pub(crate) mod reject;
@@ -44,7 +40,6 @@ pub(crate) mod results;
 pub mod scenario_targets;
 #[cfg(any(test, feature = "test-util"))]
 mod scenarios;
-pub(crate) mod skim_evidence;
 pub mod store;
 pub(crate) mod strategy_tags;
 #[cfg(any(test, feature = "test-util"))]
@@ -55,7 +50,8 @@ pub use canonical::explorer_canonical_id;
 // `kind_precedence` is re-exported so the A15 census test injects the real
 // numbers into its SQL (single source of truth — no test-local copy).
 pub use classify::{
-    classify_block, kind_precedence, BlockContext, BlockInput, ClassifyOutput, TxInput,
+    classify_block, kind_precedence, BlockContext, BlockFacts, BlockInput, ClassifyOutput,
+    TxInput,
 };
 pub use pricing::TokenUsd;
 pub use reject::{RejectReason, RejectedCandidate};

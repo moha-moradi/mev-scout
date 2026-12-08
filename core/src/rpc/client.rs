@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! Multi-provider RPC client with per-endpoint rate limiting, weighted selection,
 //! and block-range sharding for load distribution across public/private RPC endpoints.
 use crate::pool::discovery::bloom::bloom_may_contain_creation_log;

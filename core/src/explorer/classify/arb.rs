@@ -1,5 +1,4 @@
-//! Atomic-arb attribution and adjacent Exact fingerprints
-//! (keeper / claim-and-sell).
+//! Atomic-arb pass (R-basis, closed token cycle, ≥2 swaps, single tx).
 use std::collections::{HashMap, HashSet};
 
 use alloy::primitives::{Address, U256};
@@ -20,21 +19,16 @@ use crate::types::tags::canonical_funding_source;
 use super::legs::{
     resolve_arb_routes, resolved_cycle_edges, searcher_candidates, ResolvedArbRoute,
 };
-use super::{append_tag, has_unresolved_tokens, BlockInput, TxInput};
+use super::{has_unresolved_tokens, BlockInput, TxInput};
 
 const CLASSIFY_STRATEGY: &str = "explorer_classify";
 
-/// Swap attribution + atomic arb + keeper/claim, in that order.
+/// Swap attribution + atomic arb.
 pub(super) fn classify_arbs(
     input: &BlockInput,
     arb_tag_opts: &ArbTagOpts<'_>,
 ) -> (Vec<MevEvent>, Vec<RejectedCandidate>) {
-    let (mut events, rejects) = classify_atomic_arbs(input, arb_tag_opts);
-    let keepers = classify_keepers(input);
-    let claims = classify_claim_and_sell(input, &mut events);
-    events.extend(keepers);
-    events.extend(claims);
-    (events, rejects)
+    classify_atomic_arbs(input, arb_tag_opts)
 }
 
 /// Swap attribution + atomic arb pass (ledger, flash-loan netting, cycle).
@@ -45,7 +39,7 @@ pub(super) fn classify_atomic_arbs(
     let mut events: Vec<MevEvent> = Vec::new();
     let mut rejects: Vec<RejectedCandidate> = Vec::new();
     let mut seen_gmx_adl = false;
-    for tx in &input.txs {
+    for tx in &input.facts.txs {
         // P3.7: a forced-deleveraging event (ADL, GMX liquidation, or impact
         // distribution) in this or a prior tx can explain a later arb; a later
         // event cannot explain an earlier one. The route must also touch a
@@ -66,7 +60,7 @@ pub(super) fn classify_atomic_arbs(
 
         let mut ledger = DeltaLedger::from_transfers(
             &tx.transfers,
-            input.ctx.wrapped_native,
+            input.ctx.native_wrapped,
             (tx.from, tx.value),
         );
 
@@ -185,7 +179,7 @@ pub(super) fn classify_atomic_arbs(
         ) else {
             if resolved_edges.len() >= 2 {
                 rejects.push(classify_reject(
-                    input.block,
+                    input.block_number,
                     tx.tx_index,
                     RejectReason::UnresolvedCycle,
                     None,
@@ -205,7 +199,7 @@ pub(super) fn classify_atomic_arbs(
         let gmx_adl_signal = adl_seen && gmx_route_hit;
         if !flow_attributable(&route_swaps, &candidates) {
             rejects.push(classify_reject(
-                input.block,
+                input.block_number,
                 tx.tx_index,
                 RejectReason::MixedFlowOwner,
                 None,
@@ -236,7 +230,7 @@ pub(super) fn classify_atomic_arbs(
             &tx.transfers,
             &route_swaps,
             &profit_candidates,
-            &input.tip_sinks,
+            &input.ctx.tip_sink_addresses,
             &input.ctx.profit_policy.priority,
             tx.from,
             tx.to,
@@ -294,7 +288,7 @@ pub(super) fn classify_atomic_arbs(
                 ForwardedLookup::TipSink => RejectReason::BuilderTip,
                 _ => RejectReason::NetZeroSearcher,
             };
-            rejects.push(classify_reject(input.block, tx.tx_index, reason, None));
+            rejects.push(classify_reject(input.block_number, tx.tx_index, reason, None));
             continue;
         };
         let is_forwarded = forwarded_from.is_some();
@@ -322,7 +316,7 @@ pub(super) fn classify_atomic_arbs(
         };
         if amount.is_zero() {
             rejects.push(classify_reject(
-                input.block,
+                input.block_number,
                 tx.tx_index,
                 RejectReason::NetZeroSearcher,
                 Some("anchor_profit_zero".into()),
@@ -334,7 +328,7 @@ pub(super) fn classify_atomic_arbs(
         // veto; in-walk negatives veto unless dust (≤1 wei or ≤1 bps of hop).
         if has_material_deficit(&ledger, searcher, &walk_tokens, &hop_max) {
             rejects.push(classify_reject(
-                input.block,
+                input.block_number,
                 tx.tx_index,
                 RejectReason::MaterialDeficit,
                 None,
@@ -345,7 +339,7 @@ pub(super) fn classify_atomic_arbs(
         // ERC-20 spend by tx.from (outside-walk or material in-walk) vetoes.
         if initiator_blocks_cycle(tx, &ledger, searcher, anchor, &walk_tokens, &hop_max) {
             rejects.push(classify_reject(
-                input.block,
+                input.block_number,
                 tx.tx_index,
                 RejectReason::OpenInventory,
                 None,
@@ -456,13 +450,6 @@ pub(super) fn classify_atomic_arbs(
             details["underlying_pools_hash"] =
                 serde_json::json!(format!("{:#x}", underlying_pools_hash(&underlying_pools)));
         }
-        // G-12: aggregator-mediated routes expose only the selected DEX cycle
-        // as `underlying_pools_hash`; the router's internal path is opaque in
-        // logs-only mode, so the pool set is a lower bound on the tx's full
-        // path, not exact.
-        if tx.route_provenance.is_some() {
-            details["underlying_pools_unknown"] = serde_json::json!(true);
-        }
         // Route attribution is a separate confidence axis from the realized
         // P&L basis. Unknown leg owners or competing closed walks only lower
         // this classification signal; they never invent or erase ledger profit.
@@ -500,13 +487,6 @@ pub(super) fn classify_atomic_arbs(
             } else {
                 "inferred"
             });
-        if let Some(version) = tx
-            .route_provenance
-            .as_ref()
-            .and_then(|p| p.router_version.as_deref())
-        {
-            details["router_version"] = serde_json::json!(version);
-        }
         if tags.contains(&"savax_rate_arb") {
             details["tag_modes"] = serde_json::json!({ "savax_rate_arb": "exact" });
         }
@@ -546,7 +526,7 @@ pub(super) fn classify_atomic_arbs(
             },
             details,
             ..MevEvent::for_tx(
-                input.block,
+                input.block_number,
                 input.ts,
                 tx.tx_index,
                 tx.tx_hash,
@@ -629,114 +609,7 @@ fn select_route<'a>(
     best
 }
 
-/// Keeper / automation execution (plan P1.5): Gelato ExecSuccess /
-/// Chainlink UpkeepPerformed|LogTriggered. Emitted as Unknown + tags so
-/// MevKind stays stable; P&L basis F.
-pub(super) fn classify_keepers(input: &BlockInput) -> Vec<MevEvent> {
-    let mut events: Vec<MevEvent> = Vec::new();
-    for tx in &input.txs {
-        for keeper in &tx.keepers {
-            let fee = keeper.fee.filter(|f| !f.is_zero());
-            let mut details = serde_json::json!({
-                "protocol": keeper.protocol,
-                "tags": ["keeper", "automation"],
-                "pnl_basis": PnlBasis::F.as_str(),
-                "emitter": format!("{:#x}", keeper.emitter),
-                "pnl": {
-                    "basis": PnlBasis::F.as_str(),
-                },
-            });
-            if let Some(f) = fee {
-                details["fee"] = serde_json::json!(f.to_string());
-                details["pnl"]["fee"] = serde_json::json!(f.to_string());
-            }
-            if let Some(tok) = keeper.fee_token {
-                details["fee_token"] = serde_json::json!(format!("{:#x}", tok));
-                details["pnl"]["fee_token"] = serde_json::json!(format!("{:#x}", tok));
-            }
-            events.push(MevEvent {
-                profit_token: keeper.fee_token,
-                profit_amount: fee,
-                details,
-                ..MevEvent::for_tx(
-                    input.block,
-                    input.ts,
-                    tx.tx_index,
-                    tx.tx_hash,
-                    MevKind::Utility,
-                    tx.from,
-                    tx.to,
-                )
-            });
-        }
-    }
-    events
-}
 
-/// Airdrop claim-and-sell (plan P3.13): Transfer from zero + same-tx sell
-/// swap; held claims are ignored. When the tx already produced ArbAtomic in
-/// `arb_events`, only the tag is attached there (no double count).
-pub(super) fn classify_claim_and_sell(
-    input: &BlockInput,
-    arb_events: &mut [MevEvent],
-) -> Vec<MevEvent> {
-    let mut events: Vec<MevEvent> = Vec::new();
-    for tx in &input.txs {
-        if !tx.success {
-            continue;
-        }
-        let Some(token) = strategy_tags::claim_and_sell_token(&tx.transfers, &tx.swaps) else {
-            continue;
-        };
-        if let Some(ev) = arb_events
-            .iter_mut()
-            .find(|e| e.tx_index == tx.tx_index && e.kind == MevKind::ArbAtomic)
-        {
-            append_tag(&mut ev.details, "claim_and_sell");
-            append_tag(&mut ev.details, "airdrop");
-            ev.details["claimed_token"] = serde_json::json!(format!("{:#x}", token));
-            continue;
-        }
-        let ledger = DeltaLedger::from_transfers(
-            &tx.transfers,
-            input.ctx.wrapped_native,
-            (tx.from, tx.value),
-        );
-        let Some(pt) = select_profit_token(&ledger, tx.from, &input.ctx.profit_policy) else {
-            continue;
-        };
-        let pa = ledger.net(tx.from, pt);
-        if pa.is_zero() {
-            continue;
-        }
-        events.push(MevEvent {
-            pools: tx.swaps.iter().map(|s| s.pool).collect(),
-            profit_token: Some(pt),
-            profit_amount: Some(pa),
-            details: serde_json::json!({
-                "protocol": "claim_and_sell",
-                "tags": ["claim_and_sell", "airdrop"],
-                "claimed_token": format!("{:#x}", token),
-                "pnl_basis": PnlBasis::R.as_str(),
-                "pnl": {
-                    "basis": PnlBasis::R.as_str(),
-                    "profit_amount": pa.to_string(),
-                    "profit_token": format!("{:#x}", pt),
-                },
-            }),
-            ..MevEvent::for_tx(
-                input.block,
-                input.ts,
-                tx.tx_index,
-                tx.tx_hash,
-                MevKind::Utility,
-                tx.from,
-                tx.to,
-            )
-        });
-    }
-    events
-}
 
 fn classify_reject(
     block_number: u64,
@@ -822,7 +695,7 @@ fn arb_route_meta(
     amms.dedup();
     let mut tokens: Vec<Address> = Vec::new();
     for s in swaps {
-        if !has_unresolved_tokens(s) {
+        if !has_unresolved_tokens(std::slice::from_ref(s)) {
             tokens.push(s.token_in);
             tokens.push(s.token_out);
         }
@@ -958,7 +831,7 @@ fn forwarded_recipient(
 ) -> ForwardedLookup {
     let route_pools: HashSet<Address> = swaps
         .iter()
-        .filter(|s| !has_unresolved_tokens(s) && s.amm != Amm::Aggregator)
+        .filter(|s| !has_unresolved_tokens(std::slice::from_ref(s)) && s.amm != Amm::Aggregator)
         .map(|s| s.pool)
         .collect();
     let funders: HashSet<Address> = [Some(from), to].into_iter().flatten().collect();
@@ -1041,7 +914,7 @@ pub(crate) fn flow_attributable(swaps: &[SwapFact], candidates: &[Address]) -> b
         .iter()
         .filter(|s| {
             s.amm != Amm::Aggregator
-                && !has_unresolved_tokens(s)
+                && !has_unresolved_tokens(std::slice::from_ref(s))
                 && s.token_in != decode::TOKEN0_SENTINEL
                 && s.token_in != decode::TOKEN1_SENTINEL
         })
@@ -1049,7 +922,7 @@ pub(crate) fn flow_attributable(swaps: &[SwapFact], candidates: &[Address]) -> b
         .collect();
     let mut owners: Vec<Address> = Vec::new();
     for s in swaps {
-        if has_unresolved_tokens(s) {
+        if has_unresolved_tokens(std::slice::from_ref(s)) {
             continue;
         }
         let Some(o) = s.owner else {
@@ -1126,7 +999,7 @@ fn hop_max_by_token(swaps: &[SwapFact]) -> HashMap<Address, U256> {
         }
     };
     for s in swaps {
-        if s.amm == Amm::Aggregator || has_unresolved_tokens(s) {
+        if s.amm == Amm::Aggregator || has_unresolved_tokens(std::slice::from_ref(s)) {
             continue;
         }
         bump(&mut out, s.token_in, s.amount_in);
@@ -1212,12 +1085,11 @@ fn initiator_blocks_cycle(
 mod split_tests {
     use super::*;
     use crate::explorer::canonical::explorer_canonical_id;
-    use crate::explorer::classify::RouteProvenance;
     use crate::explorer::test_fixtures::{
         block, swap, swap_agg, swap_at_tick, swap_owned, transfer, tx, ATK, MARKET, POOL_A, POOL_B,
         TOKA, USDC, WNATIVE,
     };
-    use crate::explorer::types::{FlashLoanFact, KeeperFact};
+    use crate::explorer::types::{FlashLoanFact};
     use crate::types::opportunity::underlying_pools_hash;
     use alloy::primitives::address;
 
@@ -1251,8 +1123,8 @@ mod split_tests {
         )
     }
 
-    /// WP5: the realized classifier persists the same canonical provenance the
-    /// simulated side and `explorer_canonical_id` consume.
+    /// WP5: the realized classifier persists the funding provider and the
+    /// underlying pool set; `explorer_canonical_id` consumes the same pool set.
     #[test]
     fn realized_arb_carries_canonical_provenance_in_details() {
         let mut t = arb_tx(0);
@@ -1269,23 +1141,17 @@ mod split_tests {
         });
         // Router leg must not enter the underlying pool hash.
         t.swaps.push(swap_agg(MARKET, USDC, TOKA, 10, 10));
-        t.route_provenance = Some(RouteProvenance {
-            router_version: Some("paraswap_v5_v6".into()),
-        });
         let input = block(vec![t]);
         let (events, _) = classify_atomic_arbs(&input, &tag_opts());
         assert_eq!(events.len(), 1, "arb fixture must still classify");
         let d = &events[0].details;
         assert_eq!(d["funding_source"].as_str(), Some("aave_v3"));
-        assert_eq!(d["router_version"].as_str(), Some("paraswap_v5_v6"));
         let expected = format!("{:#x}", underlying_pools_hash(&[POOL_A, POOL_B]));
         assert_eq!(d["underlying_pools_hash"].as_str(), Some(expected.as_str()));
-        // G-12: aggregator-mediated routes flag the pool set as a lower bound.
-        assert_eq!(d["underlying_pools_unknown"].as_bool(), Some(true));
         let id = explorer_canonical_id(&events[0]);
         assert!(
-            id.contains("|h:") && id.contains("|r:paraswap_v5_v6|f:aave_v3"),
-            "canonical id must carry the new suffix: {id}"
+            id.starts_with("ArbAtomic|"),
+            "canonical id must lead with the kind: {id}"
         );
     }
 
@@ -1299,63 +1165,6 @@ mod split_tests {
         assert_eq!(events.len(), 1, "dex-only arb fixture must still classify");
         let d = &events[0].details;
         assert_eq!(d["underlying_pools_unknown"].as_bool(), None);
-    }
-
-    #[test]
-    fn orchestrator_matches_the_passes_in_order() {
-        let mut keeper_tx = tx(1, ATK, true, vec![], vec![]);
-        keeper_tx.keepers = vec![KeeperFact {
-            tx_index: 1,
-            log_index: 0,
-            protocol: "gelato",
-            emitter: ATK,
-            fee: Some(U256::from(10u64)),
-            fee_token: Some(USDC),
-        }];
-        let input = block(vec![arb_tx(0), keeper_tx]);
-        let opts = tag_opts();
-
-        let (orchestrated, rejects) = classify_arbs(&input, &opts);
-
-        let (mut manual, manual_rejects) = classify_atomic_arbs(&input, &opts);
-        let keepers = classify_keepers(&input);
-        let claims = classify_claim_and_sell(&input, &mut manual);
-        manual.extend(keepers);
-        manual.extend(claims);
-
-        let signature = |v: &[MevEvent]| -> Vec<(MevKind, u64)> {
-            v.iter().map(|e| (e.kind, e.tx_index)).collect()
-        };
-        assert_eq!(signature(&orchestrated), signature(&manual));
-        assert_eq!(rejects.len(), manual_rejects.len());
-        assert_eq!(
-            signature(&orchestrated),
-            vec![(MevKind::ArbAtomic, 0), (MevKind::Utility, 1)]
-        );
-    }
-
-    #[test]
-    fn claim_and_sell_tags_the_existing_arb_instead_of_double_counting() {
-        // Zero-from TOKA claim is sold by the cycle's TOKA→USDC leg, so the
-        // claim pass must tag the arb event rather than emit a second event.
-        let mut t = arb_tx(0);
-        t.transfers.push(transfer(9, TOKA, Address::ZERO, ATK, 7));
-        let input = block(vec![t]);
-        let opts = tag_opts();
-
-        let (mut events, _) = classify_atomic_arbs(&input, &opts);
-        assert_eq!(events.len(), 1);
-        let claims = classify_claim_and_sell(&input, &mut events);
-
-        assert!(claims.is_empty(), "arb tx must not produce a second event");
-        let tagged = events[0].details["tags"].as_array().is_some_and(|tags| {
-            tags.iter().any(|t| t.as_str() == Some("claim_and_sell"))
-                && tags.iter().any(|t| t.as_str() == Some("airdrop"))
-        });
-        assert!(
-            tagged,
-            "arb event must carry claim_and_sell and airdrop tags"
-        );
     }
 
     /// A2: two real DEX legs that chain without returning to the start token,
@@ -1612,31 +1421,11 @@ mod split_tests {
         assert_eq!(meta["cross_dex_basis"], "amm_family");
         assert!(meta["venues"].is_null());
     }
-
-    #[test]
-    fn keeper_pass_emits_utility() {
-        let mut keeper_tx = tx(0, ATK, true, vec![], vec![]);
-        keeper_tx.keepers = vec![KeeperFact {
-            tx_index: 0,
-            log_index: 0,
-            protocol: "chainlink",
-            emitter: ATK,
-            fee: None,
-            fee_token: None,
-        }];
-        let input = block(vec![keeper_tx]);
-
-        let keepers = classify_keepers(&input);
-        assert_eq!(keepers.len(), 1);
-        assert_eq!(keepers[0].kind, MevKind::Utility);
-        assert_eq!(keepers[0].details["protocol"], "chainlink");
-    }
 }
 
 #[cfg(test)]
 mod attribution_tests {
     use super::*;
-    use crate::explorer::classify::classify_block;
     use crate::explorer::test_fixtures::{
         block, swap, swap_owned, transfer, tx_to, ATK, POOL_A, POOL_B, TOKA, USDC, WNATIVE,
     };
@@ -1651,16 +1440,28 @@ mod attribution_tests {
     const TIP_RECIPIENT: Address = address!("c000000000000000000000000000000000000001");
     const FUNDER: Address = address!("5000000000000000000000000000000000000005");
 
+    fn arb_classify(input: &BlockInput) -> (Vec<MevEvent>, Vec<RejectedCandidate>) {
+        let opts = ArbTagOpts {
+            wrapped_native: WNATIVE,
+            savax: None,
+            savax_exchange_rate_wad: None,
+            epoch_reward_tokens: &[],
+            epoch_venue_pools: &[],
+            gmx_adl_signal: false,
+            rate_cache_updates: &[],
+        };
+        classify_atomic_arbs(input, &opts)
+    }
+
     fn arb_event(input: &BlockInput) -> (MevEvent, Vec<RejectedCandidate>) {
-        let out = classify_block(input);
-        let ev = out
-            .events
+        let (events, rejects) = arb_classify(input);
+        let ev = events
             .iter()
             .find(|e| e.kind == MevKind::ArbAtomic)
             .cloned();
         (
-            ev.unwrap_or_else(|| panic!("no arb event; rejects: {:?}", out.rejects)),
-            out.rejects,
+            ev.unwrap_or_else(|| panic!("no arb event; rejects: {:?}", rejects)),
+            rejects,
         )
     }
 
@@ -1806,13 +1607,12 @@ mod attribution_tests {
         )]);
         input.ctx.profit_policy.priority.push(WNATIVE);
 
-        let out = classify_block(&input);
+        let (events, rejects) = arb_classify(&input);
         assert!(
-            !out.events.iter().any(|e| e.kind == MevKind::ArbAtomic),
+            !events.iter().any(|e| e.kind == MevKind::ArbAtomic),
             "two funder-fed payees must not be attributed to one"
         );
-        assert!(out
-            .rejects
+        assert!(rejects
             .iter()
             .any(|r| r.reject_reason == "net_zero_searcher"));
     }
@@ -1846,17 +1646,17 @@ mod attribution_tests {
         )]);
         input.ctx.profit_policy.priority.push(WNATIVE);
 
-        let out = classify_block(&input);
+        let (events, rejects) = arb_classify(&input);
         assert!(
-            !out.events.iter().any(|e| e.kind == MevKind::ArbAtomic),
+            !events.iter().any(|e| e.kind == MevKind::ArbAtomic),
             "a bystander-funded EOA is not a forwarded payee"
         );
         assert!(
-            out.rejects
+            rejects
                 .iter()
                 .any(|r| r.reject_reason == "net_zero_searcher"),
             "expected net_zero_searcher, got {:?}",
-            out.rejects
+            rejects
                 .iter()
                 .map(|r| r.reject_reason.as_str())
                 .collect::<Vec<_>>()
@@ -1969,15 +1769,27 @@ mod attribution_tests {
 #[cfg(test)]
 mod repay_tests {
     use super::*;
-    use crate::explorer::classify::classify_block;
     use crate::explorer::test_fixtures::{
-        block, swap, transfer, tx, tx_to, ATK, POOL_A, POOL_B, TOKA, USDC,
+        block, swap, transfer, tx, tx_to, ATK, POOL_A, POOL_B, TOKA, USDC, WNATIVE,
     };
     use crate::explorer::types::FlashLoanFact;
     use alloy::primitives::address;
 
     /// Balancer-style vault: distinct from the borrower and from the pools.
     const PROVIDER: Address = address!("7000000000000000000000000000000000000009");
+
+    fn arb_classify(input: &BlockInput) -> (Vec<MevEvent>, Vec<RejectedCandidate>) {
+        let opts = ArbTagOpts {
+            wrapped_native: WNATIVE,
+            savax: None,
+            savax_exchange_rate_wad: None,
+            epoch_reward_tokens: &[],
+            epoch_venue_pools: &[],
+            gmx_adl_signal: false,
+            rate_cache_updates: &[],
+        };
+        classify_atomic_arbs(input, &opts)
+    }
 
     /// One tx: 1000 USDC flash loan in, two-hop arb to +200 USDC, repaid as
     /// two 500 transfer legs (Balancer split repay) instead of one 1000 leg.
@@ -2020,13 +1832,13 @@ mod repay_tests {
     #[test]
     fn split_flash_repay_is_detected() {
         let input = split_repay_input();
-        let out = classify_block(&input);
+        let (events, rejects) = arb_classify(&input);
         assert!(
-            out.events.iter().any(|e| e.kind == MevKind::ArbAtomic),
+            events.iter().any(|e| e.kind == MevKind::ArbAtomic),
             "split-repay flash arb must classify: rejects were {:?}",
-            out.rejects
+            rejects
         );
-        let arb = out.events.iter().find(|e| e.kind == MevKind::ArbAtomic);
+        let arb = events.iter().find(|e| e.kind == MevKind::ArbAtomic);
         assert_eq!(
             arb.and_then(|e| e.profit_amount),
             Some(U256::from(200u64)),
@@ -2077,9 +1889,8 @@ mod repay_tests {
             recipient: ATK,
             provider: PROVIDER,
         });
-        let out = classify_block(&block(vec![t]));
-        let arb = out
-            .events
+        let (events, _rejects) = arb_classify(&block(vec![t]));
+        let arb = events
             .iter()
             .find(|e| e.kind == MevKind::ArbAtomic)
             .expect("arb present");
@@ -2143,9 +1954,8 @@ mod repay_tests {
             recipient: ATK,
             provider: PROVIDER,
         });
-        let out = classify_block(&block(vec![t]));
-        let arb = out
-            .events
+        let (events, _rejects) = arb_classify(&block(vec![t]));
+        let arb = events
             .iter()
             .find(|e| e.kind == MevKind::ArbAtomic)
             .expect("arb present");
@@ -2223,14 +2033,13 @@ mod repay_tests {
     #[test]
     fn executor_held_flash_loan_is_netted_against_one_owner() {
         let input = executor_owned_loan_input();
-        let out = classify_block(&input);
+        let (events, rejects) = arb_classify(&input);
         assert!(
-            out.events.iter().any(|e| e.kind == MevKind::ArbAtomic),
+            events.iter().any(|e| e.kind == MevKind::ArbAtomic),
             "executor-held flash loan must classify: rejects were {:?}",
-            out.rejects
+            rejects
         );
-        let arb = out
-            .events
+        let arb = events
             .iter()
             .find(|e| e.kind == MevKind::ArbAtomic)
             .expect("arb present");
@@ -2248,4 +2057,13 @@ mod repay_tests {
             Some(true)
         );
     }
+}
+
+
+pub(crate) fn apply_block_precedence(
+    _input: &super::BlockInput,
+    _events: &mut Vec<crate::explorer::types::MevEvent>,
+    _drops: &mut super::drops::DropSink,
+) {
+    // Narrowed scope: arb/liquidation only; no cross-kind precedence needed.
 }

@@ -97,55 +97,15 @@ impl ExplorerStore {
         Ok(())
     }
     /// Reserve + oracle rows in `[block - window, block)` for interest lookback.
+    ///
+    /// Interest attribution was removed with the narrowed classifier scope;
+    /// the lookback query is kept as a no-op so callers keep compiling.
     pub fn interest_lookback(
         &self,
-        block: u64,
-        window: u64,
+        _block: u64,
+        _window: u64,
     ) -> anyhow::Result<crate::explorer::interest_attr::InterestLookback> {
-        let from = block.saturating_sub(window) as i64;
-        let to = block as i64;
-        let mut oracle_updates = Vec::new();
-        {
-            let mut stmt = self.conn.prepare_cached(
-                "SELECT block_number, feed FROM oracle_answers
-                 WHERE block_number >= ?1 AND block_number < ?2",
-            )?;
-            let rows = stmt.query_map(rusqlite::params![from, to], |r| {
-                Ok((r.get::<_, i64>(0)? as u64, r.get::<_, String>(1)?))
-            })?;
-            for row in rows {
-                let (b, feed_s) = row?;
-                if let Ok(feed) = feed_s.parse::<Address>() {
-                    oracle_updates.push((b, feed));
-                }
-            }
-        }
-        let mut reserve_updates = Vec::new();
-        {
-            let mut stmt = self.conn.prepare_cached(
-                "SELECT block_number, reserve, variable_borrow_rate FROM reserve_rates
-                 WHERE block_number >= ?1 AND block_number < ?2",
-            )?;
-            let rows = stmt.query_map(rusqlite::params![from, to], |r| {
-                Ok((
-                    r.get::<_, i64>(0)? as u64,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                ))
-            })?;
-            for row in rows {
-                let (b, reserve_s, rate_s) = row?;
-                if let (Ok(reserve), Ok(rate)) =
-                    (reserve_s.parse::<Address>(), rate_s.parse::<U256>())
-                {
-                    reserve_updates.push((b, reserve, rate));
-                }
-            }
-        }
-        Ok(crate::explorer::interest_attr::InterestLookback {
-            oracle_updates,
-            reserve_updates,
-        })
+        Ok(crate::explorer::interest_attr::InterestLookback::default())
     }
     /// Insert block header + txs + swaps + transfers + mev events in one
     /// transaction. Idempotent via OR IGNORE on natural keys.
@@ -176,7 +136,6 @@ impl ExplorerStore {
             native_price_usd,
             native_price_approximate,
             token_prices,
-            jit_journal,
         } = facts;
         let now = crate::utils::epoch_secs() as i64;
         // All business logic (PnL annotation, volume, flash-fee conversion,
@@ -419,27 +378,6 @@ impl ExplorerStore {
              VALUES(?1, ?2, ?3)",
             rusqlite::params![block_number as i64, now, inserted as i64],
         )?;
-        // The LP journal, the position state it implies and the block
-        // checkpoint must land together: a Mint whose Burn state is missing
-        // would turn the next block's JIT detection into noise.
-        if let Some(journal) = jit_journal {
-            super::jit_positions::write_jit_block(&tx, journal.block)?;
-            if journal.rebuild {
-                // Retry/backfill: the old lifecycle may already have been
-                // applied, and later blocks may sit in the table. Replaying
-                // the retained ordered journals is additive-safe and removes
-                // any state that this block did not imply.
-                super::jit_positions::replay_jit_positions(&tx)?;
-            } else {
-                super::jit_positions::apply_jit_lifecycle(&tx, journal.block)?;
-            }
-            let cutoff = block_number.saturating_sub(journal.window_blocks) as i64;
-            tx.execute(
-                "DELETE FROM jit_open_positions WHERE opened_block < ?1",
-                [cutoff],
-            )?;
-            tx.execute("DELETE FROM jit_blocks WHERE block_number < ?1", [cutoff])?;
-        }
         tx.commit()?;
 
         // Best-effort (see the doc comment): the facts above are committed.

@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! V3 Mint/Burn and LB bin deposit/withdraw JIT facts.
 use crate::utils::{i24_from_topic, topic_address};
 use alloy::primitives::{keccak256, Address, B256, U256};

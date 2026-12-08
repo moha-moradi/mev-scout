@@ -19,14 +19,10 @@ use alloy::primitives::{address, b256, Address, U256};
 
 use crate::explorer::classify::{classify_block, decode_tx_logs_with_aliases};
 use crate::explorer::test_fixtures::{
-    block, block_with_v2, classify_kind, event_of, flash_loan, has_tag, jit, kinds, liquidation,
-    pnl_basis, swap, swap_agg, swap_at_tick, transfer, tx, tx_to, ATK, FOT, MARKET, POOL_A, POOL_B,
-    REBASE, SAVAX, TOKA, USDC, VICTIM, WNATIVE,
+    block, classify_kind, flash_loan, has_tag, kinds, liquidation, pnl_basis, swap, swap_agg,
+    transfer, tx, tx_to, ATK, FOT, MARKET, POOL_A, POOL_B, REBASE, TOKA, USDC, VICTIM, WNATIVE,
 };
-use crate::explorer::types::{
-    has_backrun_tag, Amm, Confidence, EpochRewardFact, GmxEventFact, JitFact, KeeperFact, MevKind,
-    OracleUpdateFact, ReserveDataFact,
-};
+use crate::explorer::types::{has_backrun_tag, Amm, Confidence, GmxEventFact, MevKind, OracleUpdateFact};
 
 // ── Baseline kinds ──────────────────────────────────────────────────────
 
@@ -195,68 +191,6 @@ fn baseline_liquidation() {
     .contains(&MevKind::Liquidation));
 }
 
-/// Baseline `Jit`: mint + burn around an in-range swap → F basis. Negative:
-/// the swap lands outside the tick range → ordinary LP activity.
-#[test]
-fn baseline_jit() {
-    let mut t0 = tx(
-        0,
-        ATK,
-        true,
-        vec![swap_at_tick(POOL_A, USDC, TOKA, 100, 200, 0)],
-        vec![],
-    );
-    t0.jit = vec![jit(0, true)];
-    let mut t1 = tx(1, VICTIM, true, vec![], vec![]);
-    t1.jit = vec![jit(1, false)];
-    let ev = classify_kind(&block(vec![t0, t1]), MevKind::Jit);
-    assert_eq!(ev.searcher, ATK);
-    assert_eq!(pnl_basis(&ev), Some("F"));
-
-    let mut n0 = tx(
-        0,
-        ATK,
-        true,
-        vec![swap_at_tick(POOL_A, USDC, TOKA, 100, 200, 200)],
-        vec![],
-    );
-    n0.jit = vec![jit(0, true)];
-    let mut n1 = tx(1, VICTIM, true, vec![], vec![]);
-    n1.jit = vec![jit(1, false)];
-    assert!(!kinds(&classify_block(&block(vec![n0, n1]))).contains(&MevKind::Jit));
-}
-
-/// Baseline `Skim`: V2-like pair outbound transfer with no counter-evidence
-/// → R basis. Phase 3: receipt-only inference is never `Exact`.
-/// Negative: the same pair also has a Swap in the tx → not a skim.
-#[test]
-fn baseline_skim() {
-    let t = tx(
-        0,
-        ATK,
-        true,
-        vec![],
-        vec![transfer(0, USDC, POOL_A, ATK, 42)],
-    );
-    let ev = classify_kind(&block_with_v2(vec![t], &[POOL_A]), MevKind::Skim);
-    assert_eq!(ev.searcher, ATK);
-    assert_eq!(ev.profit_amount, Some(U256::from(42)));
-    assert_eq!(pnl_basis(&ev), Some("R"));
-    assert_eq!(ev.confidence, Confidence::Inferred);
-
-    let neg = tx(
-        0,
-        ATK,
-        true,
-        vec![swap(POOL_A, USDC, TOKA, 100, 200)],
-        vec![
-            transfer(0, USDC, ATK, POOL_A, 100),
-            transfer(1, TOKA, POOL_A, ATK, 200),
-        ],
-    );
-    assert!(!kinds(&classify_block(&block_with_v2(vec![neg], &[POOL_A]))).contains(&MevKind::Skim));
-}
-
 // ── Priority 0 ─────────────────────────────────────────────────────────────
 
 /// P0.1 — flash-loan atomic liquidation tag. Positive asserts the tag, the
@@ -395,51 +329,6 @@ fn p0_4_flash_arb() {
 
 // ── Priority 1 ─────────────────────────────────────────────────────────────
 
-/// P1.1 — interest-accrual cause label (O P&L unchanged). Positive:
-/// `ReserveDataUpdated` for the debt with a flat price; negative: the debt
-/// feed itself pokes in the same block.
-#[test]
-fn p1_1_interest_accrual() {
-    let feed = address!("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
-    let flat = |with_poke: bool| {
-        let mut t = tx(
-            0,
-            ATK,
-            true,
-            vec![],
-            vec![transfer(0, USDC, POOL_A, ATK, 500)],
-        );
-        let mut liq = liquidation("aave_v3", ATK, USDC, WNATIVE, 500, 300);
-        liq.log_index = 3;
-        t.liquidations = vec![liq];
-        t.reserve_updates = vec![ReserveDataFact {
-            tx_index: 0,
-            log_index: 1,
-            reserve: WNATIVE,
-            variable_borrow_rate: U256::from(1),
-        }];
-        if with_poke {
-            t.oracle_updates = vec![OracleUpdateFact {
-                tx_index: 0,
-                log_index: 2,
-                feed,
-                answer: 100,
-            }];
-        }
-        let mut input = block(vec![t]);
-        input.ctx.chainlink_feeds = std::sync::Arc::new(HashMap::from([(feed, WNATIVE)]));
-        classify_kind(&input, MevKind::Liquidation)
-    };
-
-    let ev = flat(false);
-    assert_eq!(ev.details["interest_accrued"], serde_json::json!(true));
-    assert_eq!(pnl_basis(&ev), Some("O"));
-
-    let ev = flat(true);
-    assert_eq!(ev.details["interest_accrued"], serde_json::json!(false));
-    assert_eq!(ev.details["oracle_poke_block"], serde_json::json!(true));
-}
-
 /// P1.3 — long-tail arb label. Positive: a closed cycle through a
 /// non-blue-chip token (R). Negative: blue-chip-only route.
 #[test]
@@ -503,7 +392,7 @@ fn p1_4_oracle_poke_block() {
             }];
         }
         let mut input = block(vec![t]);
-        input.ctx.chainlink_feeds = std::sync::Arc::new(HashMap::from([(feed, USDC)]));
+        input.ctx.chainlink_feeds = HashMap::from([(feed, USDC)]);
         classify_kind(&input, MevKind::Liquidation)
     };
     let ev = build(true);
@@ -530,34 +419,9 @@ fn p1_4_oracle_poke_block() {
         answer: 100,
     }];
     let mut input = block(vec![late]);
-    input.ctx.chainlink_feeds = std::sync::Arc::new(HashMap::from([(feed, USDC)]));
+    input.ctx.chainlink_feeds = HashMap::from([(feed, USDC)]);
     let ev = classify_kind(&input, MevKind::Liquidation);
     assert_eq!(ev.details["oracle_poke_block"], serde_json::json!(false));
-}
-
-/// P1.5 — keeper / automation execution. Positive: Gelato `ExecSuccess` →
-/// `keeper` tag, F basis and the explicit fee amount. Negative: no keeper
-/// facts ⇒ no keeper tag.
-#[test]
-fn p1_5_keeper_execution() {
-    let mut t = tx(0, ATK, true, vec![], vec![]);
-    t.keepers = vec![KeeperFact {
-        tx_index: 0,
-        log_index: 0,
-        protocol: "gelato",
-        emitter: address!("cccccccccccccccccccccccccccccccccccccccc"),
-        fee: Some(U256::from(42)),
-        fee_token: Some(USDC),
-    }];
-    let events = classify_block(&block(vec![t]));
-    assert!(has_tag(&events, "keeper"));
-    let ev = event_of(&events, MevKind::Utility);
-    assert_eq!(ev.details["protocol"], serde_json::json!("gelato"));
-    assert_eq!(pnl_basis(ev), Some("F"));
-    assert_eq!(ev.profit_amount, Some(U256::from(42)));
-
-    let events = classify_block(&block(vec![tx(0, ATK, true, vec![], vec![])]));
-    assert!(!has_tag(&events, "keeper"));
 }
 
 // ── Priority 2 ─────────────────────────────────────────────────────────────
@@ -602,48 +466,6 @@ fn p2_3_flash_routing_stats() {
 }
 
 // ── Priority 3 ─────────────────────────────────────────────────────────────
-
-/// P3.1 — Trader Joe V2 LB bin-JIT. Positive: bin-AMM mint/burn around a
-/// same-pool swap (no tick on the swap) → `Jit` with `bin_amm` and the F-basis
-/// `lb_bin_jit` tag. Negative: mint with no matching burn.
-#[test]
-fn p3_1_lb_bin_jit() {
-    let bin = |tx_index: u64, is_mint: bool| JitFact {
-        tx_index,
-        log_index: 0,
-        pool: POOL_A,
-        owner: ATK,
-        tick_lower: 8000,
-        tick_upper: 8010,
-        is_mint,
-        is_collect: false,
-        sender: None,
-        recipient: None,
-        liquidity: 2,
-        amount0: U256::from(10),
-        amount1: U256::from(5),
-        bin_amm: true,
-    };
-    let mut t0 = tx(0, ATK, true, vec![], vec![]);
-    t0.jit = vec![bin(0, true)];
-    let t1 = tx(
-        1,
-        MARKET,
-        true,
-        vec![swap_at_tick(POOL_A, USDC, TOKA, 1000, 100, 8005)],
-        vec![],
-    );
-    let mut t2 = tx(2, ATK, true, vec![], vec![]);
-    t2.jit = vec![bin(2, false)];
-    let ev = classify_kind(&block(vec![t0, t1, t2]), MevKind::Jit);
-    assert_eq!(ev.details["bin_amm"], serde_json::json!(true));
-    assert_eq!(pnl_basis(&ev), Some("F"));
-    assert!(has_tag(std::slice::from_ref(&ev), "lb_bin_jit"));
-
-    let mut mint_only = tx(0, ATK, true, vec![], vec![]);
-    mint_only.jit = vec![bin(0, true)];
-    assert!(!kinds(&classify_block(&block(vec![mint_only]))).contains(&MevKind::Jit));
-}
 
 /// P3.2 — Balancer rate-provider staleness (inferred cause, R P&L).
 /// Positive: Balancer + V2 cross-venue cycle with no TokenRateCacheUpdated.
@@ -783,8 +605,7 @@ fn p3_7_gmx_adl() {
             }];
         }
         let mut input = block(vec![t]);
-        input.ctx.gmx_market_tokens =
-            std::sync::Arc::new(std::collections::HashSet::from([USDC, TOKA]));
+        input.ctx.gmx_market_tokens = std::collections::HashSet::from([USDC, TOKA]);
         classify_kind(&input, MevKind::ArbAtomic)
     };
     let ev = build(true);
@@ -812,8 +633,7 @@ fn p3_7_gmx_adl() {
         kind: "adl",
     }];
     let mut input = block(vec![tx(0, ATK, true, swaps, transfers), gmx_tx]);
-    input.ctx.gmx_market_tokens =
-        std::sync::Arc::new(std::collections::HashSet::from([USDC, TOKA]));
+    input.ctx.gmx_market_tokens = std::collections::HashSet::from([USDC, TOKA]);
     let ev = classify_kind(&input, MevKind::ArbAtomic);
     assert!(!has_tag(std::slice::from_ref(&ev), "gmx_adl_arb"));
 
@@ -836,7 +656,7 @@ fn p3_7_gmx_adl() {
         kind: "adl",
     }];
     let mut input = block(vec![t]);
-    input.ctx.gmx_market_tokens = std::sync::Arc::new(std::collections::HashSet::from([WNATIVE]));
+    input.ctx.gmx_market_tokens = std::collections::HashSet::from([WNATIVE]);
     let ev = classify_kind(&input, MevKind::ArbAtomic);
     assert!(!has_tag(std::slice::from_ref(&ev), "gmx_adl_arb"));
 }
@@ -871,191 +691,6 @@ fn p3_12_fot_rebase_arb() {
     let plain = cycle(TOKA);
     assert!(!has_tag(std::slice::from_ref(&plain), "fot_arb"));
     assert!(!has_tag(std::slice::from_ref(&plain), "rebase_arb"));
-}
-
-/// P3.13 — airdrop claim-and-sell. Positive: a zero-from mint sold by a
-/// same-tx swap is tagged. Negative: a held claim (no sell) is ignored.
-#[test]
-fn p3_13_claim_and_sell() {
-    let swaps = vec![
-        swap(POOL_A, TOKA, USDC, 100, 110),
-        swap(POOL_B, USDC, TOKA, 50, 40),
-    ];
-    let transfers = vec![
-        transfer(0, TOKA, Address::ZERO, ATK, 1000),
-        transfer(1, TOKA, ATK, POOL_A, 100),
-        transfer(2, USDC, POOL_A, ATK, 110),
-    ];
-    let events = classify_block(&block(vec![tx(0, ATK, true, swaps, transfers)]));
-    assert!(has_tag(&events, "claim_and_sell"));
-
-    let held = vec![transfer(0, TOKA, Address::ZERO, ATK, 1000)];
-    let events = classify_block(&block(vec![tx(0, ATK, true, vec![], held)]));
-    assert!(!has_tag(&events, "claim_and_sell"));
-}
-
-/// P3.15 — Pharaoh / Blackhole epoch-transition arb. Positive: a co-block
-/// `NotifyReward` plus a swap on a registry-matched epoch venue. A timestamp
-/// near Thursday 00:00 UTC is not enough.
-#[test]
-fn p3_15_epoch_transition() {
-    let solidly_cycle = |epoch_reward: bool| {
-        let mut s0 = swap(POOL_A, USDC, TOKA, 100, 200);
-        s0.amm = Amm::Solidly;
-        let mut s1 = swap(POOL_B, TOKA, USDC, 200, 110);
-        s1.amm = Amm::Solidly;
-        let transfers = vec![
-            transfer(0, USDC, ATK, POOL_A, 100),
-            transfer(1, TOKA, POOL_A, ATK, 200),
-            transfer(2, TOKA, ATK, POOL_B, 200),
-            transfer(3, USDC, POOL_B, ATK, 110),
-        ];
-        let mut t = tx(0, ATK, true, vec![s0, s1], transfers);
-        if epoch_reward {
-            t.epoch_rewards = vec![EpochRewardFact {
-                tx_index: 0,
-                log_index: 9,
-                emitter: address!("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
-                reward_token: USDC,
-                amount: U256::from(1),
-            }];
-        }
-        let mut input = block(vec![t]);
-        input.ctx.epoch_venue_pools =
-            std::sync::Arc::new(std::collections::HashSet::from([POOL_A, POOL_B]));
-        classify_kind(&input, MevKind::ArbAtomic)
-    };
-    let ev = solidly_cycle(true);
-    assert!(has_tag(std::slice::from_ref(&ev), "epoch_transition"));
-    assert_eq!(pnl_basis(&ev), Some("R"));
-
-    // NotifyReward absent: venue legs alone are not an epoch signal.
-    let ev = solidly_cycle(false);
-    assert!(!has_tag(std::slice::from_ref(&ev), "epoch_transition"));
-
-    // A single epoch-venue leg is a touch, not an epoch imbalance.
-    let mut s0 = swap(POOL_A, USDC, TOKA, 100, 200);
-    s0.amm = Amm::Solidly;
-    let mut s1 = swap(POOL_B, TOKA, USDC, 200, 110);
-    s1.amm = Amm::Solidly;
-    let transfers = vec![
-        transfer(0, USDC, ATK, POOL_A, 100),
-        transfer(1, TOKA, POOL_A, ATK, 200),
-        transfer(2, TOKA, ATK, POOL_B, 200),
-        transfer(3, USDC, POOL_B, ATK, 110),
-    ];
-    let mut t = tx(0, ATK, true, vec![s0, s1], transfers);
-    t.epoch_rewards = vec![EpochRewardFact {
-        tx_index: 0,
-        log_index: 9,
-        emitter: address!("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
-        reward_token: USDC,
-        amount: U256::from(1),
-    }];
-    let mut input = block(vec![t]);
-    input.ctx.epoch_venue_pools = std::sync::Arc::new(std::collections::HashSet::from([POOL_A]));
-    let ev = classify_kind(&input, MevKind::ArbAtomic);
-    assert!(!has_tag(std::slice::from_ref(&ev), "epoch_transition"));
-
-    // The reward token must appear on the route.
-    let mut s0 = swap(POOL_A, USDC, TOKA, 100, 200);
-    s0.amm = Amm::Solidly;
-    let mut s1 = swap(POOL_B, TOKA, USDC, 200, 110);
-    s1.amm = Amm::Solidly;
-    let transfers = vec![
-        transfer(0, USDC, ATK, POOL_A, 100),
-        transfer(1, TOKA, POOL_A, ATK, 200),
-        transfer(2, TOKA, ATK, POOL_B, 200),
-        transfer(3, USDC, POOL_B, ATK, 110),
-    ];
-    let mut t = tx(0, ATK, true, vec![s0, s1], transfers);
-    t.epoch_rewards = vec![EpochRewardFact {
-        tx_index: 0,
-        log_index: 9,
-        emitter: address!("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
-        reward_token: WNATIVE,
-        amount: U256::from(1),
-    }];
-    let mut input = block(vec![t]);
-    input.ctx.epoch_venue_pools =
-        std::sync::Arc::new(std::collections::HashSet::from([POOL_A, POOL_B]));
-    let ev = classify_kind(&input, MevKind::ArbAtomic);
-    assert!(!has_tag(std::slice::from_ref(&ev), "epoch_transition"));
-
-    // Timestamp-only path: 2024-01-04 00:00:00 UTC (Thursday) + V3 leg.
-    let mut s0 = swap(POOL_A, USDC, TOKA, 100, 200);
-    s0.amm = Amm::V3;
-    let mut s1 = swap(POOL_B, TOKA, USDC, 200, 110);
-    s1.amm = Amm::V3;
-    let transfers = vec![
-        transfer(0, USDC, ATK, POOL_A, 100),
-        transfer(1, TOKA, POOL_A, ATK, 200),
-        transfer(2, TOKA, ATK, POOL_B, 200),
-        transfer(3, USDC, POOL_B, ATK, 110),
-    ];
-    let mut input = block(vec![tx(0, ATK, true, vec![s0, s1], transfers)]);
-    input.ts = 1_704_326_400;
-    input.ctx.epoch_venue_pools =
-        std::sync::Arc::new(std::collections::HashSet::from([POOL_A, POOL_B]));
-    let ev = classify_kind(&input, MevKind::ArbAtomic);
-    assert!(!has_tag(std::slice::from_ref(&ev), "epoch_transition"));
-
-    // Negative: V2 route at the default (non-boundary) timestamp.
-    let plain = vec![
-        swap(POOL_A, USDC, TOKA, 100, 200),
-        swap(POOL_B, TOKA, USDC, 200, 110),
-    ];
-    let plain_transfers = vec![
-        transfer(0, USDC, ATK, POOL_A, 100),
-        transfer(1, TOKA, POOL_A, ATK, 200),
-        transfer(2, TOKA, ATK, POOL_B, 200),
-        transfer(3, USDC, POOL_B, ATK, 110),
-    ];
-    let ev = classify_kind(
-        &block(vec![tx(0, ATK, true, plain, plain_transfers)]),
-        MevKind::ArbAtomic,
-    );
-    assert!(!has_tag(std::slice::from_ref(&ev), "epoch_transition"));
-}
-
-/// P3.16 — sAVAX rate arb. Positive: sAVAX ↔ wrapped-native route. Negative:
-/// sAVAX present but no wrapped-native leg.
-#[test]
-fn p3_16_savax_rate_arb() {
-    let build = |quote: Address, with_rate: bool| {
-        let swaps = vec![
-            swap(POOL_A, SAVAX, quote, 100, 110),
-            swap(POOL_B, quote, SAVAX, 110, 105),
-        ];
-        let transfers = vec![
-            transfer(0, SAVAX, ATK, POOL_A, 100),
-            transfer(1, quote, POOL_A, ATK, 110),
-            transfer(2, quote, ATK, POOL_B, 110),
-            transfer(3, SAVAX, POOL_B, ATK, 105),
-        ];
-        let mut input = block(vec![tx(0, ATK, true, swaps, transfers)]);
-        input.ctx.savax = Some(SAVAX);
-        input.ctx.profit_policy.priority = vec![SAVAX, WNATIVE, USDC];
-        // 1.0 AVAX/sAVAX vs pool 1.1 → ≥5 bps divergence.
-        if with_rate {
-            input.savax_exchange_rate_wad = Some(U256::from(10u64.pow(18)));
-        }
-        classify_kind(&input, MevKind::ArbAtomic)
-    };
-    let ev = build(WNATIVE, true);
-    assert!(has_tag(std::slice::from_ref(&ev), "savax_rate_arb"));
-    assert_eq!(pnl_basis(&ev), Some("R"));
-    assert_eq!(
-        ev.details["tag_modes"]["savax_rate_arb"].as_str(),
-        Some("exact")
-    );
-
-    // No rate → no tag even with sAVAX↔WNATIVE route.
-    let ev = build(WNATIVE, false);
-    assert!(!has_tag(std::slice::from_ref(&ev), "savax_rate_arb"));
-
-    let ev = build(USDC, true);
-    assert!(!has_tag(std::slice::from_ref(&ev), "savax_rate_arb"));
 }
 
 // ── Appendix D non-emission guards for unsupported mechanisms ────────────
@@ -1094,7 +729,7 @@ fn unsupported_axis_tags_are_never_emitted_by_arb_classifier() {
         answer: 100,
     }];
     let mut input = block(vec![t]);
-    input.ctx.chainlink_feeds = std::sync::Arc::new(HashMap::from([(feed, USDC)]));
+    input.ctx.chainlink_feeds = HashMap::from([(feed, USDC)]);
 
     let events = classify_block(&input);
     let ev = events

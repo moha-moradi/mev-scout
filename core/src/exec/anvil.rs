@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! Local Anvil fork: spawn or attach, signed EIP-1559 deploy/send of the executor.
 use std::io::Read;
 use std::process::{Child, Command, Stdio};

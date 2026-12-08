@@ -125,6 +125,30 @@ impl PerBlock {
     }
 }
 
+/// Empty-but-valid classify context for the offline replay.
+fn test_context() -> BlockContext {
+    BlockContext {
+        chain: "test".to_string(),
+        pool_tokens: HashMap::new(),
+        pool_dex: HashMap::new(),
+        v2_like_pools: std::sync::Arc::new(std::collections::HashSet::new()),
+        lending_pools: std::collections::HashSet::new(),
+        comptroller_markets: std::collections::HashSet::new(),
+        liquidation_protocol_aliases: HashMap::new(),
+        c_token_underlyings: HashMap::new(),
+        chainlink_feeds: HashMap::new(),
+        savax: None,
+        gmx_event_emitters: std::collections::HashSet::new(),
+        gmx_market_tokens: std::collections::HashSet::new(),
+        tip_sink_addresses: std::collections::HashSet::new(),
+        stable_usd_tokens: std::collections::HashSet::new(),
+        native_wrapped: WAVAX,
+        profit_policy: ProfitTokenPolicy::default(),
+        causal_window_txs: 8,
+        causal_price_min_pct: 1.0,
+    }
+}
+
 /// Reconstruct one block's classify input from its per-block facts.
 fn block_input(block: u64, b: &PerBlock) -> BlockInput {
     // Preserve tx-index order so per-tx legs keep block order.
@@ -144,24 +168,24 @@ fn block_input(block: u64, b: &PerBlock) -> BlockInput {
         })
         .collect();
     BlockInput {
-        block,
+        block_number: block,
         ts: b.ts,
+        base_fee_gwei: None,
+        facts: mev_scout_core::explorer::BlockFacts {
+            txs,
+            unmapped_logs: vec![],
+            spender_owners: HashMap::new(),
+            c_token_underlyings: HashMap::new(),
+        },
         ctx: BlockContext {
-            wrapped_native: WAVAX,
             profit_policy: ProfitTokenPolicy {
                 priority: vec![USDC, USDC_E, USDT_E, DAI_E, WAVAX],
                 wrapped_native: WAVAX,
                 weth: WAVAX,
             },
             savax: Some(SAVAX),
-            ..BlockContext::for_tests()
+            ..test_context()
         },
-        open_positions: vec![],
-        interest_lookback: Default::default(),
-        prior_oracle_answers: std::collections::HashMap::new(),
-        savax_exchange_rate_wad: None,
-        tip_sinks: std::collections::HashSet::new(),
-        txs,
     }
 }
 
@@ -383,7 +407,7 @@ fn causal_classifier_offline_fp_gate() {
     for block in &dense {
         let input = block_input(*block, &blocks[block]);
         let classified = classify_block(&input);
-        for e in &classified.events {
+        for e in &classified {
             if e.kind == MevKind::ArbAtomic && has_backrun_tag(e) {
                 fp_events.push((*block, e.tx_index, e.kind, e.searcher));
             }

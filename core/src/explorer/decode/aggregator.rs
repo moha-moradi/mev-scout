@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! Aggregator/router swap edges and DEX-edge dedup.
 use crate::utils::{abi_word_address, topic_address};
 use alloy::primitives::{Address, B256, U256};

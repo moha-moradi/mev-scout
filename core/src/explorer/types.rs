@@ -14,111 +14,28 @@ pub enum MevKind {
     ArbAtomic,
     /// Known liquidation event on a configured lending pool.
     Liquidation,
-    /// Concentrated-liquidity Mint+Burn around swaps in one block (fee capture).
-    Jit,
-    /// UniV2-style `skim`: pair outbound Transfers with no Swap/Mint/Burn/Sync.
-    Skim,
-    /// Legacy LB/DLMM bin deposit (`DepositedToBins`). No longer emitted — an
-    /// LP add is not an extracted-MEV opportunity — but kept readable so rows
-    /// written by older classifiers still parse. The dashboard filters them.
-    LiquidityAdd,
-    /// LB/DLMM bin withdrawal (`WithdrawnFromBins` + LB `TransferBatch`). A
-    /// principal return, not P&L: `Confidence::Inferred`, no profit amount.
-    /// Kept as skim counter-evidence; excluded from dashboard MEV totals.
-    LiquidityRemove,
-    /// Explicit `ClaimRewards` payout (Pharaoh LB rewarder). Amount is a
-    /// reward field (`PnlBasis::F`), never a ledger residual. An LP action,
-    /// not an opportunity; excluded from dashboard MEV totals.
-    RewardClaim,
-    /// Exact-fingerprint operational execution: keeper or airdrop
-    /// claim-and-sell. Not a residual bucket. The family is `subkind`.
-    Utility,
 }
 
 impl MevKind {
-    /// Every kind the store accepts, in canonical order (legacy read-only
-    /// kinds included). Single source of truth for coverage tests and CLI
-    /// error messages.
-    pub const ALL: &[MevKind] = &[
-        MevKind::ArbAtomic,
-        MevKind::Jit,
-        MevKind::Liquidation,
-        MevKind::LiquidityAdd,
-        MevKind::LiquidityRemove,
-        MevKind::RewardClaim,
-        MevKind::Skim,
-        MevKind::Utility,
-    ];
+    /// Kinds emitted by the explorer, in canonical order.
+    pub const ALL: &[MevKind] = &[MevKind::ArbAtomic, MevKind::Liquidation];
 
     pub fn as_str(self) -> &'static str {
         match self {
             MevKind::ArbAtomic => "arb_atomic",
             MevKind::Liquidation => "liquidation",
-            MevKind::Jit => "jit",
-            MevKind::LiquidityAdd => "liquidity_add",
-            MevKind::LiquidityRemove => "liquidity_remove",
-            MevKind::RewardClaim => "reward_claim",
-            MevKind::Skim => "skim",
-            MevKind::Utility => "utility",
         }
     }
 
-    /// Forensic action rows — LP add/remove and explicit reward claims — explain
-    /// fund movement but are not extracted-MEV opportunities. They stay in the
-    /// store (and back the withdraw+claim skim evidence) while the dashboard
-    /// excludes them from MEV totals.
-    pub fn is_forensic_action(self) -> bool {
-        matches!(
-            self,
-            MevKind::LiquidityAdd | MevKind::LiquidityRemove | MevKind::RewardClaim
-        )
-    }
-
-    /// Parse a stored kind label. Retired labels (`sandwich`, `frontrun`,
-    /// `jit_arb`, `backrun`) resolve to `None`: rows written before the removal
-    /// keep their own string and are read verbatim, never re-labelled. A
-    /// backrun is now an `arb_atomic` row carrying the `backrun` tag.
+    /// Parse a stored kind label. Retired/removed labels resolve to `None`.
+    /// A backrun is represented as an `arb_atomic` row carrying the `backrun` tag.
     pub fn parse(s: &str) -> Option<MevKind> {
         match s {
             "arb_atomic" => Some(MevKind::ArbAtomic),
             "liquidation" => Some(MevKind::Liquidation),
-            "jit" => Some(MevKind::Jit),
-            "liquidity_add" => Some(MevKind::LiquidityAdd),
-            "liquidity_remove" => Some(MevKind::LiquidityRemove),
-            "reward_claim" => Some(MevKind::RewardClaim),
-            "skim" => Some(MevKind::Skim),
-            // `unknown` is the pre-B11 label. Rows are rewritten to `utility`
-            // on open; the alias keeps old CLI flags and corpus strings valid.
-            "utility" | "unknown" => Some(MevKind::Utility),
             _ => None,
         }
     }
-}
-
-/// The one utility family on a classified event, from `details.tags`.
-///
-/// `Some` only when exactly one of `keeper`, `claim_and_sell` is present.
-/// Two different families is not a subkind — that would recreate the old
-/// mystery bucket. Legacy `bundler` rows remain readable from the stored
-/// `subkind` column but are no longer produced by the classifier.
-pub fn utility_subkind(details: &serde_json::Value) -> Option<&'static str> {
-    let tags = details.get("tags")?.as_array()?;
-    let mut found: Option<&'static str> = None;
-    for tag in tags {
-        let Some(name) = tag.as_str() else {
-            continue;
-        };
-        let sub = match name {
-            "keeper" => "keeper",
-            "claim_and_sell" => "claim_and_sell",
-            _ => continue,
-        };
-        match found {
-            Some(prev) if prev != sub => return None,
-            _ => found = Some(sub),
-        }
-    }
-    found
 }
 
 /// True when an event carries the `backrun` tag. A backrun is an `ArbAtomic`
@@ -653,32 +570,15 @@ mod kind_contract_tests {
     fn every_kind_round_trips_through_its_string() {
         for kind in MevKind::ALL {
             let label = kind.as_str();
-            assert_eq!(
-                MevKind::parse(label),
-                Some(*kind),
-                "{label} must parse back to its kind"
-            );
+            assert_eq!(MevKind::parse(label), Some(*kind), "{label} must parse back to its kind");
             assert_eq!(label.parse::<MevKind>().ok(), Some(*kind));
         }
     }
 
     #[test]
-    fn pre_b11_unknown_label_still_resolves_to_utility() {
-        // Old DB rows are rewritten on migration; the alias keeps stale CLI
-        // flags and corpus strings readable.
-        assert_eq!(MevKind::parse("unknown"), Some(MevKind::Utility));
-    }
-
-    #[test]
-    fn retired_kinds_are_never_emitted() {
-        // The schema CHECK constraints still accept these labels for old DBs,
-        // but no `MevKind` may ever write them again.
-        for legacy in ["sandwich", "frontrun", "backrun", "jit_arb"] {
-            assert!(
-                MevKind::ALL.iter().all(|k| k.as_str() != legacy),
-                "{legacy} is legacy-only and must not be emittable"
-            );
-            assert_eq!(MevKind::parse(legacy), None);
+    fn removed_and_legacy_kinds_do_not_parse() {
+        for legacy in ["sandwich", "frontrun", "backrun", "jit_arb", "jit", "skim", "utility", "unknown", "liquidity_add", "liquidity_remove", "reward_claim"] {
+            assert_eq!(MevKind::parse(legacy), None, "{legacy} must not parse");
         }
     }
 

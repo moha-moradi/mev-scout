@@ -1,14 +1,14 @@
 //! Phase 6 golden-block end-to-end fixture.
 //!
-//! One synthetically-built block (one atomic-arb tx, one three-tx sandwich
-//! shape that must emit nothing, one JIT Mint→Burn) runs the full realized-MEV
-//! path — `classify_block` →
-//! `ExplorerStore::insert_block_facts` — and asserts the exact event kinds,
-//! profit token/amount, gas, and the persisted `mev_ops` rows with their
-//! canonical IDs. No external RPC required.
+//! One synthetically-built block (one atomic-arb tx and a three-tx
+//! sandwich shape that must emit nothing) runs the full realized-MEV path —
+//! `classify_block` → `ExplorerStore::insert_block_facts` — and asserts the
+//! exact event kinds, profit token/amount, gas, and the persisted `mev_ops`
+//! rows with their canonical IDs. No external RPC required.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use alloy::primitives::{address, Address, B256, U256};
 
@@ -17,9 +17,11 @@ use mev_scout_core::explorer::store::{
     BlockFactsInput, ExplorerStore, SwapRow, TransferRow, TxRow,
 };
 use mev_scout_core::explorer::types::{
-    Amm, Confidence, JitFact, LegSource, MevKind, SwapFact, TransferFact,
+    Amm, Confidence, LegSource, MevKind, SwapFact, TransferFact,
 };
-use mev_scout_core::explorer::{classify_block, BlockContext, BlockInput, TokenUsd, TxInput};
+use mev_scout_core::explorer::{
+    classify_block, BlockContext, BlockFacts, BlockInput, TokenUsd, TxInput,
+};
 
 const BLOCK: u64 = 10_000;
 const USDC: Address = address!("4000000000000000000000000000000000000005");
@@ -27,11 +29,9 @@ const TOKA: Address = address!("5000000000000000000000000000000000000006");
 const POOL_A: Address = address!("3000000000000000000000000000000000000003");
 const POOL_B: Address = address!("3000000000000000000000000000000000000004");
 const POOL_S: Address = address!("3000000000000000000000000000000000000033");
-const POOL_J: Address = address!("3000000000000000000000000000000000000034");
 const ARB: Address = address!("1000000000000000000000000000000000000001");
 const SAND: Address = address!("1000000000000000000000000000000000000021");
 const VICTIM: Address = address!("2000000000000000000000000000000000000002");
-const JIT: Address = address!("1000000000000000000000000000000000000041");
 const WNATIVE: Address = address!("6000000000000000000000000000000000000007");
 
 const GAS_USED: u64 = 100_000;
@@ -53,22 +53,6 @@ fn swap(pool: Address, tin: Address, tout: Address, ain: u64, aout: u64) -> Swap
     }
 }
 
-fn swap_v3_at_tick(pool: Address, tin: Address, tout: Address, ain: u64, aout: u64) -> SwapFact {
-    SwapFact {
-        tx_index: 0,
-        log_index: 0,
-        pool,
-        amm: Amm::V3,
-        token_in: tin,
-        token_out: tout,
-        token_source: LegSource::Registry,
-        amount_in: U256::from(ain),
-        amount_out: U256::from(aout),
-        tick: Some(0),
-        owner: None,
-    }
-}
-
 fn transfer(li: u64, token: Address, from: Address, to: Address, amt: u64) -> TransferFact {
     TransferFact {
         tx_index: 0,
@@ -80,13 +64,7 @@ fn transfer(li: u64, token: Address, from: Address, to: Address, amt: u64) -> Tr
     }
 }
 
-fn tx_input(
-    idx: u64,
-    from: Address,
-    swaps: Vec<SwapFact>,
-    transfers: Vec<TransferFact>,
-    jit: Vec<JitFact>,
-) -> TxInput {
+fn tx_input(idx: u64, from: Address, swaps: Vec<SwapFact>, transfers: Vec<TransferFact>) -> TxInput {
     TxInput {
         tx_index: idx,
         tx_hash: B256::repeat_byte(idx as u8),
@@ -99,12 +77,31 @@ fn tx_input(
         log_emitters: vec![],
         transfers,
         swaps,
-        liquidations: vec![],
-        flashloans: vec![],
-        buy_collaterals: vec![],
-        jit,
-        v2_pair_ops: vec![],
         ..Default::default()
+    }
+}
+
+/// Empty-but-valid context for synthetic integration tests.
+fn test_context() -> BlockContext {
+    BlockContext {
+        chain: "test".to_string(),
+        pool_tokens: HashMap::new(),
+        pool_dex: HashMap::new(),
+        v2_like_pools: Arc::new(HashSet::new()),
+        lending_pools: HashSet::new(),
+        comptroller_markets: HashSet::new(),
+        liquidation_protocol_aliases: HashMap::new(),
+        c_token_underlyings: HashMap::new(),
+        chainlink_feeds: HashMap::new(),
+        savax: None,
+        gmx_event_emitters: HashSet::new(),
+        gmx_market_tokens: HashSet::new(),
+        tip_sink_addresses: HashSet::new(),
+        stable_usd_tokens: HashSet::new(),
+        native_wrapped: WNATIVE,
+        profit_policy: ProfitTokenPolicy::default(),
+        causal_window_txs: 0,
+        causal_price_min_pct: 0.0,
     }
 }
 
@@ -123,7 +120,6 @@ fn golden_input() -> BlockInput {
             transfer(2, TOKA, ARB, POOL_B, 200),
             transfer(3, USDC, POOL_B, ARB, 110),
         ],
-        vec![],
     );
 
     // tx1–tx3 — sandwich-shape negative fixture on POOL_S (USDC 6-dec raw
@@ -133,13 +129,11 @@ fn golden_input() -> BlockInput {
         SAND,
         vec![swap(POOL_S, USDC, TOKA, 100_000_000, 200_000_000)],
         vec![],
-        vec![],
     );
     let victim = tx_input(
         2,
         VICTIM,
         vec![swap(POOL_S, USDC, TOKA, 200_000_000, 350_000_000)],
-        vec![],
         vec![],
     );
     let back = tx_input(
@@ -147,80 +141,36 @@ fn golden_input() -> BlockInput {
         SAND,
         vec![swap(POOL_S, TOKA, USDC, 350_000_000, 195_000_000)],
         vec![],
-        vec![],
     );
-
-    // tx4–tx5 — JIT: Mint (tx4, with an in-range swap at tick 0) then an
-    // exact-liquidity Burn (tx5) of the same position on POOL_J.
-    let mint = JitFact {
-        tx_index: 4,
-        log_index: 0,
-        pool: POOL_J,
-        owner: JIT,
-        tick_lower: -100,
-        tick_upper: 100,
-        is_mint: true,
-        is_collect: false,
-        sender: Some(JIT),
-        recipient: None,
-        liquidity: 1000,
-        amount0: U256::from(5),
-        amount1: U256::from(5),
-        bin_amm: false,
-    };
-    let burn = JitFact {
-        tx_index: 5,
-        log_index: 0,
-        pool: POOL_J,
-        owner: JIT,
-        tick_lower: -100,
-        tick_upper: 100,
-        is_mint: false,
-        is_collect: false,
-        sender: Some(JIT),
-        recipient: None,
-        liquidity: 1000,
-        amount0: U256::from(5),
-        amount1: U256::from(5),
-        bin_amm: false,
-    };
-    let mint_tx = tx_input(
-        4,
-        JIT,
-        vec![swap_v3_at_tick(POOL_J, USDC, TOKA, 100, 200)],
-        vec![],
-        vec![mint],
-    );
-    let burn_tx = tx_input(5, JIT, vec![], vec![], vec![burn]);
 
     BlockInput {
-        block: BLOCK,
+        block_number: BLOCK,
         ts: 1_700_000_000,
+        base_fee_gwei: None,
+        facts: BlockFacts {
+            txs: vec![arb_tx, front, victim, back],
+            unmapped_logs: vec![],
+            spender_owners: HashMap::new(),
+            c_token_underlyings: HashMap::new(),
+        },
         ctx: BlockContext {
-            wrapped_native: WNATIVE,
             profit_policy: ProfitTokenPolicy {
                 priority: vec![USDC],
                 wrapped_native: WNATIVE,
                 weth: WNATIVE,
             },
-            ..BlockContext::for_tests()
+            ..test_context()
         },
-        open_positions: vec![],
-        interest_lookback: Default::default(),
-        prior_oracle_answers: HashMap::new(),
-        savax_exchange_rate_wad: None,
-        tip_sinks: std::collections::HashSet::new(),
-        txs: vec![arb_tx, front, victim, back, mint_tx, burn_tx],
     }
 }
 
 #[test]
-fn golden_block_classifies_arb_jit() {
+fn golden_block_classifies_arb() {
     let events = classify_block(&golden_input());
-    // Exactly the two golden events — the sandwich-shape front/back/victim
+    // Exactly the one golden event — the sandwich-shape front/back/victim
     // txs carry no ledger transfers and no closed cycle, so they emit nothing.
     let kinds: Vec<MevKind> = events.iter().map(|e| e.kind).collect();
-    assert_eq!(events.len(), 2, "got {kinds:?}");
+    assert_eq!(events.len(), 1, "got {kinds:?}");
 
     let arb = events
         .iter()
@@ -234,22 +184,12 @@ fn golden_block_classifies_arb_jit() {
         arb.gas_cost_wei,
         U256::from(GAS_USED * (GAS_GWEI as u64) * 1_000_000_000)
     );
-
-    let jit_ev = events
-        .iter()
-        .find(|e| e.kind == MevKind::Jit)
-        .expect("golden JIT missing");
-    assert_eq!(jit_ev.searcher, JIT);
-    // A19: JIT P&L is a fee estimate (F basis, fees_estimated.confidence =
-    // "inferred") — the event no longer claims Exact.
-    assert_eq!(jit_ev.confidence, Confidence::Inferred);
-    assert_eq!(jit_ev.tx_index, 4, "JIT anchors on the mint tx");
 }
 
 #[test]
 fn golden_block_persists_mev_ops_rows() {
     let input = golden_input();
-    let txs: Vec<TxInput> = input.txs.clone();
+    let txs: Vec<TxInput> = input.facts.txs.clone();
     let events = classify_block(&input);
 
     let tx_rows: Vec<TxRow> = txs
@@ -323,13 +263,12 @@ fn golden_block_persists_mev_ops_rows() {
             native_price_usd: Some(0.75),
             native_price_approximate: false,
             token_prices: &prices,
-            jit_journal: None,
         })
         .unwrap();
-    assert_eq!(n, 2);
+    assert_eq!(n, 1);
 
     let rows = store.ops_in_range(BLOCK, BLOCK, &[], None).unwrap();
-    assert_eq!(rows.len(), 2);
+    assert_eq!(rows.len(), 1);
 
     let usdc_str = format!("{USDC:#x}");
     let row_by_kind = |kind: &str| {
@@ -350,14 +289,4 @@ fn golden_block_persists_mev_ops_rows() {
         .starts_with("ArbAtomic|"));
     assert!(arb.profit_usd.unwrap() > 0.0);
     assert!(arb.gas_cost_usd.unwrap() > 0.0);
-
-    let jit = row_by_kind("jit");
-    // A19: fee-estimate (F) basis → inferred.
-    assert_eq!(jit.confidence, "inferred");
-    assert_eq!(jit.tx_index, Some(4));
-    assert_eq!(
-        jit.profit_token, None,
-        "JIT is fee-capture; no profit token"
-    );
-    assert!(jit.canonical_id.as_deref().unwrap().starts_with("Jit|"));
 }

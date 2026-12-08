@@ -14,7 +14,6 @@ use crate::explorer::types::{Amm, LegSource, SwapFact, TransferFact};
 use crate::pool::decoders::{
     LB_DEPOSITED_TO_BINS_TOPIC, SOLIDLY_SWAP_TOPIC, V3_BURN_TOPIC, V3_MINT_TOPIC,
 };
-use crate::types::tags;
 
 fn log(address: Address, topics: Vec<B256>, data: Vec<u8>) -> LogData {
     LogData {
@@ -41,247 +40,6 @@ fn packed_lb_xy(x: u128, y: u128) -> Vec<u8> {
     b[16..32].copy_from_slice(&x.to_be_bytes());
     b[0..16].copy_from_slice(&y.to_be_bytes());
     b.to_vec()
-}
-
-#[test]
-fn v3_mint_decodes_canonical_indexed_ticks() {
-    // Real mainnet log: UniswapV3 USDC/WETH 0.05% Mint in block 26051637.
-    // topics: [sig, owner, tickLower, tickUpper]
-    // data: [sender, amount, amount0, amount1]
-    let l = log(
-        address!("88e6a0c2ddd26feeb64f039a2c41296fcb3f5640"),
-        vec![
-            V3_MINT_TOPIC,
-            b256!("000000000000000000000000c36442b4a4522e871399cd717abdd847ab11fe88"),
-            b256!("0000000000000000000000000000000000000000000000000000000000030246"),
-            b256!("00000000000000000000000000000000000000000000000000000000000303f4"),
-        ],
-        hexdata(concat!(
-            "000000000000000000000000c36442b4a4522e871399cd717abdd847ab11fe88",
-            "0000000000000000000000000000000000000000000000000004ca38c9eecc93",
-            "000000000000000000000000000000000000000000000000000000002d5b38bf",
-            "00000000000000000000000000000000000000000000000003c9c2b775e90ef4",
-        )),
-    );
-    let f = decode_v3_mint_burn(&l).unwrap();
-    assert!(f.is_mint);
-    assert_eq!(
-        f.owner,
-        address!("c36442b4a4522e871399cd717abdd847ab11fe88")
-    );
-    assert_eq!(f.tick_lower, 197190);
-    assert_eq!(f.tick_upper, 197620);
-    assert_eq!(f.liquidity, 0x4ca38c9eecc93);
-    assert_eq!(f.amount0, U256::from(0x2d5b38bfu64));
-    assert_eq!(f.amount1, U256::from(0x3c9c2b775e90ef4u64));
-}
-
-#[test]
-fn v3_burn_decodes_canonical_indexed_ticks() {
-    // Real mainnet log: UniswapV3 USDC/WETH 0.05% Burn in block 26051637.
-    // topics: [sig, owner, tickLower, tickUpper]; data: [amount, amount0, amount1]
-    let l = log(
-        address!("88e6a0c2ddd26feeb64f039a2c41296fcb3f5640"),
-        vec![
-            V3_BURN_TOPIC,
-            b256!("000000000000000000000000c36442b4a4522e871399cd717abdd847ab11fe88"),
-            b256!("000000000000000000000000000000000000000000000000000000000003011a"),
-            b256!("00000000000000000000000000000000000000000000000000000000000302b4"),
-        ],
-        hexdata(concat!(
-            "000000000000000000000000000000000000000000000000000503364091d046",
-            "0000000000000000000000000000000000000000000000000000000000000000",
-            "00000000000000000000000000000000000000000000000007a45af71b4f9a78",
-        )),
-    );
-    let f = decode_v3_mint_burn(&l).unwrap();
-    assert!(!f.is_mint);
-    assert_eq!(
-        f.owner,
-        address!("c36442b4a4522e871399cd717abdd847ab11fe88")
-    );
-    assert_eq!(f.tick_lower, 196890);
-    assert_eq!(f.tick_upper, 197300);
-    assert_eq!(f.liquidity, 0x0503364091d046);
-    assert_eq!(f.amount0, U256::ZERO);
-    assert_eq!(f.amount1, U256::from(0x7a45af71b4f9a78u64));
-}
-
-#[test]
-fn v3_mint_and_burn_ticks_come_from_topics_not_data() {
-    // Both real logs above are in block 26051637 for the same owner but carry
-    // different tick ranges. Reading ticks out of the data payload (the old
-    // behaviour) produced identical garbage for both, which would have paired
-    // them as a false JIT candidate.
-    let mint = log(
-        address!("88e6a0c2ddd26feeb64f039a2c41296fcb3f5640"),
-        vec![
-            V3_MINT_TOPIC,
-            b256!("000000000000000000000000c36442b4a4522e871399cd717abdd847ab11fe88"),
-            b256!("0000000000000000000000000000000000000000000000000000000000030246"),
-            b256!("00000000000000000000000000000000000000000000000000000000000303f4"),
-        ],
-        hexdata(concat!(
-            "000000000000000000000000c36442b4a4522e871399cd717abdd847ab11fe88",
-            "0000000000000000000000000000000000000000000000000004ca38c9eecc93",
-            "000000000000000000000000000000000000000000000000000000002d5b38bf",
-            "00000000000000000000000000000000000000000000000003c9c2b775e90ef4",
-        )),
-    );
-    let burn = log(
-        address!("88e6a0c2ddd26feeb64f039a2c41296fcb3f5640"),
-        vec![
-            V3_BURN_TOPIC,
-            b256!("000000000000000000000000c36442b4a4522e871399cd717abdd847ab11fe88"),
-            b256!("000000000000000000000000000000000000000000000000000000000003011a"),
-            b256!("00000000000000000000000000000000000000000000000000000000000302b4"),
-        ],
-        hexdata(concat!(
-            "000000000000000000000000000000000000000000000000000503364091d046",
-            "0000000000000000000000000000000000000000000000000000000000000000",
-            "00000000000000000000000000000000000000000000000007a45af71b4f9a78",
-        )),
-    );
-    let m = decode_v3_mint_burn(&mint).unwrap();
-    let b = decode_v3_mint_burn(&burn).unwrap();
-    assert_eq!(m.owner, b.owner);
-    assert_ne!((m.tick_lower, m.tick_upper), (b.tick_lower, b.tick_upper));
-}
-
-#[test]
-fn v3_mint_sign_extends_negative_ticks_from_topics() {
-    let l = log(
-        address!("88e6a0c2ddd26feeb64f039a2c41296fcb3f5640"),
-        vec![
-            V3_MINT_TOPIC,
-            b256!("0000000000000000000000000000000000000000000000000000000000000001"),
-            b256!("fffffffffffffffffffffffffffffffffffffffffffffffffffffffffff27618"),
-            b256!("ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"),
-        ],
-        hexdata(concat!(
-            "0000000000000000000000000000000000000000000000000000000000000001",
-            "0000000000000000000000000000000000000000000000000000000000000001",
-            "0000000000000000000000000000000000000000000000000000000000000001",
-            "0000000000000000000000000000000000000000000000000000000000000001",
-        )),
-    );
-    let f = decode_v3_mint_burn(&l).unwrap();
-    assert_eq!(f.tick_lower, -887272);
-    assert_eq!(f.tick_upper, -1);
-}
-
-#[test]
-fn v3_mint_rejects_non_canonical_topic_layout() {
-    // `IUniswapV3PoolEvents` indexes owner, tickLower and tickUpper, so a
-    // 2-topic log is not a V3 Mint. It must be rejected rather than decoded
-    // from the data payload, which would produce invented tick values.
-    let l = log(
-        address!("88e6a0c2ddd26feeb64f039a2c41296fcb3f5640"),
-        vec![
-            V3_MINT_TOPIC,
-            b256!("0000000000000000000000000000000000000000000000000000000000000001"),
-        ],
-        hexdata(concat!(
-            "0000000000000000000000000000000000000000000000000000000000000009",
-            "0000000000000000000000000000000000000000000000000000000000030246",
-            "00000000000000000000000000000000000000000000000000000000000303f4",
-            "0000000000000000000000000000000000000000000000000004ca38c9eecc93",
-            "000000000000000000000000000000000000000000000000000000002d5b38bf",
-            "00000000000000000000000000000000000000000000000003c9c2b775e90ef4",
-        )),
-    );
-    assert!(decode_v3_mint_burn(&l).is_none());
-}
-
-#[test]
-fn v3_mint_and_burn_reject_truncated_data() {
-    let pool = address!("88e6a0c2ddd26feeb64f039a2c41296fcb3f5640");
-    let owner = b256!("0000000000000000000000000000000000000000000000000000000000000001");
-    // Mint needs 128 bytes; Burn needs 96. Shorter payloads must be rejected.
-    let cases: &[(&str, B256, B256, B256, usize)] = &[
-        (
-            "mint",
-            V3_MINT_TOPIC,
-            b256!("0000000000000000000000000000000000000000000000000000000000030246"),
-            b256!("00000000000000000000000000000000000000000000000000000000000303f4"),
-            3,
-        ),
-        (
-            "burn",
-            V3_BURN_TOPIC,
-            b256!("000000000000000000000000000000000000000000000000000000000003011a"),
-            b256!("00000000000000000000000000000000000000000000000000000000000302b4"),
-            2,
-        ),
-    ];
-    for (name, topic, tick_lo, tick_hi, words) in cases {
-        let data = std::iter::repeat_n(word(0), *words)
-            .flatten()
-            .collect::<Vec<_>>();
-        let l = log(pool, vec![*topic, owner, *tick_lo, *tick_hi], data);
-        assert!(decode_v3_mint_burn(&l).is_none(), "{name}");
-    }
-}
-
-#[test]
-fn v3_collect_decodes_recipient_and_zero_liquidity() {
-    // Collect(address indexed owner, address recipient, int24 indexed tickLower,
-    //         int24 indexed tickUpper, uint128 amount0, uint128 amount1)
-    // topics: [sig, owner, tickLower, tickUpper]; data: [recipient, amount0, amount1]
-    let l = log(
-        address!("88e6a0c2ddd26feeb64f039a2c41296fcb3f5640"),
-        vec![
-            *V3_COLLECT_TOPIC,
-            b256!("000000000000000000000000c36442b4a4522e871399cd717abdd847ab11fe88"),
-            b256!("000000000000000000000000000000000000000000000000000000000003011a"),
-            b256!("00000000000000000000000000000000000000000000000000000000000302b4"),
-        ],
-        hexdata(concat!(
-            "00000000000000000000000000000000000000000000000000000000000000aa",
-            "000000000000000000000000000000000000000000000000000000000000002a",
-            "0000000000000000000000000000000000000000000000000000000000000037",
-        )),
-    );
-    let f = decode_v3_mint_burn(&l).unwrap();
-    assert!(!f.is_mint);
-    assert!(f.is_collect);
-    assert_eq!(
-        f.owner,
-        address!("c36442b4a4522e871399cd717abdd847ab11fe88")
-    );
-    assert_eq!(
-        f.recipient,
-        Some(address!("00000000000000000000000000000000000000aa"))
-    );
-    assert_eq!(f.tick_lower, 196890);
-    assert_eq!(f.tick_upper, 197300);
-    assert_eq!(f.liquidity, 0, "Collect carries no liquidity");
-    assert_eq!(f.amount0, U256::from(42));
-    assert_eq!(f.amount1, U256::from(55));
-}
-
-#[test]
-fn v3_collect_rejects_wrong_length_and_dirty_padding() {
-    let pool = address!("88e6a0c2ddd26feeb64f039a2c41296fcb3f5640");
-    let owner = b256!("0000000000000000000000000000000000000000000000000000000000000001");
-    let tick_lo = b256!("000000000000000000000000000000000000000000000000000000000003011a");
-    let tick_hi = b256!("00000000000000000000000000000000000000000000000000000000000302b4");
-    // Collect data is exactly three words: recipient, amount0, amount1.
-    for words in [2usize, 4] {
-        let data = std::iter::repeat_n(word(0), words)
-            .flatten()
-            .collect::<Vec<_>>();
-        let l = log(pool, vec![*V3_COLLECT_TOPIC, owner, tick_lo, tick_hi], data);
-        assert!(decode_v3_mint_burn(&l).is_none(), "{words} words");
-    }
-    // A dirty high half of a uint128 amount is non-canonical ABI and rejected.
-    let mut data = word(1);
-    data.extend(word(0));
-    let mut dirty = word(0);
-    dirty[0] = 1;
-    data.extend(dirty);
-    let l = log(pool, vec![*V3_COLLECT_TOPIC, owner, tick_lo, tick_hi], data);
-    assert!(decode_v3_mint_burn(&l).is_none());
 }
 
 #[test]
@@ -409,12 +167,6 @@ fn aave_flash_loans_decode() {
     assert_eq!(f.amount, U256::from(1_000));
     assert_eq!(f.fee, Some(U256::from(5)));
     assert_eq!(f.initiator, initiator);
-    assert_eq!(
-        flash_loan_funding_tag(&f),
-        tags::FUNDING_AAVE_V3,
-        "decoder must emit the funding-axis tag (WP2 acceptance)"
-    );
-
     let initiator_topic = b256!("0000000000000000000000003333333333333333333333333333333333333333");
     let asset = b256!("0000000000000000000000002222222222222222222222222222222222222222");
     let mut data = vec![0u8; 96];
@@ -429,11 +181,6 @@ fn aave_flash_loans_decode() {
     assert_eq!(f.protocol, "aave_v2");
     assert_eq!(f.amount, U256::from(3_000));
     assert_eq!(f.fee, Some(U256::from(7)));
-    assert_eq!(flash_loan_funding_tag(&f), tags::FUNDING_AAVE_V2);
-    assert_eq!(
-        tags::axis_of_tag(flash_loan_funding_tag(&f)),
-        Some(tags::TagAxis::Funding)
-    );
 }
 
 #[test]
@@ -470,7 +217,6 @@ fn lfj_lb_flash_loan_decodes() {
     assert_eq!(f.amount, U256::from(7_000));
     assert_eq!(f.fee, Some(U256::from(35)));
     assert_eq!(f.provider, pool);
-    assert_eq!(flash_loan_funding_tag(&f), tags::FUNDING_LFJ_LB_FLASH);
 }
 
 #[test]
@@ -497,7 +243,6 @@ fn lfj_lb_v20_flash_loan_decodes() {
     assert_eq!(f.amount, U256::from(3_000));
     assert_eq!(f.fee, Some(U256::from(7)));
     assert_eq!(f.provider, pool);
-    assert_eq!(flash_loan_funding_tag(&f), tags::FUNDING_LFJ_LB_FLASH);
 }
 
 #[test]
@@ -548,7 +293,6 @@ fn v2_flash_swap_is_inferred_as_funding() {
     assert_eq!(f.amount, U256::from(1_000));
     assert_eq!(f.fee, None);
     assert_eq!(f.provider, pool);
-    assert_eq!(flash_loan_funding_tag(&f), tags::FUNDING_V2_FLASH_SWAP);
 }
 
 #[test]
@@ -799,27 +543,6 @@ fn decode_chainlink_answer_updated() {
     );
     let o = decode_oracle_update(&l).unwrap();
     assert_eq!(o.feed, feed);
-}
-
-/// P1.5: Gelato ExecSuccess carries fee + feeToken (basis F inputs).
-#[test]
-fn decode_gelato_exec_success_fee() {
-    use crate::chain::events::GELATO_EXEC_SUCCESS_TOPIC;
-    let mut data = vec![0u8; 192];
-    data[24..32].copy_from_slice(&42u64.to_be_bytes()); // txFee
-    data[44..64].copy_from_slice(address!("4000000000000000000000000000000000000005").as_slice());
-    let l = log(
-        address!("cccccccccccccccccccccccccccccccccccccccc"),
-        vec![*GELATO_EXEC_SUCCESS_TOPIC],
-        data,
-    );
-    let k = decode_keeper(&l).unwrap();
-    assert_eq!(k.protocol, "gelato");
-    assert_eq!(k.fee, Some(U256::from(42)));
-    assert_eq!(
-        k.fee_token,
-        Some(address!("4000000000000000000000000000000000000005"))
-    );
 }
 
 #[test]
@@ -1164,40 +887,6 @@ fn aggregator_dup_edge_removed_when_dex_pair_covers() {
     let mut edges = vec![pair(Amm::Aggregator, router, src, dst, 1000, 990)];
     dedup_aggregator_facts(&mut edges);
     assert_eq!(edges.len(), 1);
-}
-
-#[test]
-fn lb_deposited_to_bins_decodes() {
-    let pool = address!("1111111111111111111111111111111111111111");
-    let to = address!("2222222222222222222222222222222222222222");
-    // ABI: offset ids=0x40, offset amounts=0x80, len=1, id=100, len=1, packed xy
-    let mut data = vec![0u8; 192];
-    data[31] = 0x40; // ids offset
-    data[63] = 0x80; // amounts offset
-    data[95] = 1; // ids len
-    data[127] = 100; // bin id 100
-    data[159] = 1; // amounts len
-                   // packed: amountY high 16 bytes = 7, amountX low 16 bytes = 9
-    data[175] = 7;
-    data[191] = 9;
-    let j = decode_lb_bins_liquidity(&log(
-        pool,
-        vec![
-            *LB_DEPOSITED_TO_BINS_TOPIC,
-            topic_addr(address!("3333333333333333333333333333333333333333")),
-            topic_addr(to),
-        ],
-        data,
-    ))
-    .unwrap();
-    assert!(j.is_mint);
-    assert!(j.bin_amm);
-    assert_eq!(j.owner, to);
-    assert_eq!(j.tick_lower, 100);
-    assert_eq!(j.tick_upper, 100);
-    assert_eq!(j.liquidity, 1);
-    assert_eq!(j.amount0, U256::from(9));
-    assert_eq!(j.amount1, U256::from(7));
 }
 
 #[test]

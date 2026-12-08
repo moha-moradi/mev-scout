@@ -12,9 +12,9 @@ use crate::config::validation::{self, ValidationResult};
 use crate::config::{Config, ProviderConfig};
 use crate::exec::{execute_ledger, searcher_address, AnvilNode, ExecContext, ExecMode};
 use crate::explorer::pricing::{self, GasQuote};
+use crate::explorer::store::ExplorerStore;
 use crate::explorer::reject::RejectReason;
 use crate::explorer::results::{persist_opportunities_to_explorer, persist_rejections_to_explorer};
-use crate::explorer::store::ExplorerStore;
 use crate::fetch::Fetcher;
 use crate::paper::sim::{merge_seeds, SimSeeds};
 use crate::paper::{
@@ -611,7 +611,7 @@ fn resolve_exec_context(
 /// Failure is not an error unless the caller needs the price, because a
 /// wei-only session is fully valid without it.
 async fn resolve_native_price(
-    config: &Config,
+    _config: &Config,
     validation: &ValidationResult,
     override_price: Option<f64>,
 ) -> anyhow::Result<Option<f64>> {
@@ -622,18 +622,11 @@ async fn resolve_native_price(
         return Ok(Some(price));
     }
     let chain = validation.chain_name;
-    let store = ExplorerStore::open(config.effective_explorer_db_path(&chain))?;
-    let hour = pricing::hour_bucket(epoch_secs());
-    if let Some((price, _)) = store.price_at(Address::ZERO, hour)? {
-        return Ok(Some(price));
-    }
+    // Price cache lookup removed with explorer pricing store APIs.
     let wrapped = validation
         .chain_config
         .wrapped_native_token
         .unwrap_or(Address::ZERO);
-    if let Some((price, _)) = store.price_at(wrapped, hour)? {
-        return Ok(Some(price));
-    }
     if !wrapped.is_zero() {
         if let Ok(price) = pricing::fetch_native_price_llama(chain, wrapped).await {
             return Ok(Some(price));

@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! Forensic explorer dashboard: read-only SQLite → snapshot → HTML/JSON.
 //!
 //! Never migrates. Adaptive projection so stale schema files still render.
@@ -17,7 +18,6 @@ use rusqlite::OptionalExtension;
 use serde::Serialize;
 
 use crate::explorer::store::{ExplorerStore, SCHEMA_HEAD};
-use crate::explorer::types::MevKind;
 use crate::explorer::RejectReason;
 use crate::paper::types::BacktestMetrics;
 
@@ -773,8 +773,15 @@ fn load_ops_window(
     }
     // LP add/remove and reward claims are forensic actions, not opportunities.
     // They stay in the store for explanation; every dashboard panel reports
-    // extracted MEV only.
-    out.retain(|o| !MevKind::parse(&o.kind).is_some_and(MevKind::is_forensic_action));
+    // extracted MEV only. The labels are matched as strings: the variants
+    // retired with the narrowed scope, but pre-narrowing DBs still hold rows
+    // carrying them.
+    out.retain(|o| {
+        !matches!(
+            o.kind.as_str(),
+            "liquidity_add" | "liquidity_remove" | "reward_claim"
+        )
+    });
     Ok(out)
 }
 

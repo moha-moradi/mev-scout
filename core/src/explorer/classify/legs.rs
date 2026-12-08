@@ -103,7 +103,7 @@ pub(super) fn resolved_cycle_edges(tx: &TxInput) -> Vec<(Address, Address, Addre
 
 fn is_cycle_edge(s: &SwapFact) -> bool {
     s.amm != Amm::Aggregator
-        && !has_unresolved_tokens(s)
+        && !has_unresolved_tokens(std::slice::from_ref(s))
         && s.token_in != decode::TOKEN0_SENTINEL
         && s.token_in != decode::TOKEN1_SENTINEL
 }
@@ -207,12 +207,12 @@ pub(super) fn resolve_arb_routes(tx: &TxInput) -> Vec<ResolvedArbRoute> {
 /// grouped per pool. Used by the causal backrun pass.
 pub(super) fn pool_legs(input: &BlockInput) -> HashMap<Address, Vec<(u64, Address, SwapLeg)>> {
     let mut by_pool: HashMap<Address, Vec<(u64, Address, SwapLeg)>> = HashMap::new();
-    for tx in &input.txs {
+    for tx in &input.facts.txs {
         if !tx.success {
             continue; // not-a-drop: a failed tx has no executable leg
         }
         for s in &tx.swaps {
-            if has_unresolved_tokens(s) {
+            if has_unresolved_tokens(std::slice::from_ref(s)) {
                 continue; // not-a-drop: unresolved direction cannot anchor a leg
             }
             by_pool.entry(s.pool).or_default().push((
@@ -286,7 +286,7 @@ pub(super) fn tx_cycle_profit(
     tx: &TxInput,
 ) -> Result<(Address, Address, U256), CycleMiss> {
     let ledger =
-        DeltaLedger::from_transfers(&tx.transfers, input.ctx.wrapped_native, (tx.from, tx.value));
+        DeltaLedger::from_transfers(&tx.transfers, input.ctx.native_wrapped, (tx.from, tx.value));
     let candidates = searcher_candidates(tx);
     let resolved = resolved_cycle_edges(tx);
     if resolved.len() < 2 {

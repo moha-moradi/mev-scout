@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! Canonical 4-byte function selectors, one definition per ABI signature.
 //!
 //! Every selector is computed from its ABI signature at first use, so the

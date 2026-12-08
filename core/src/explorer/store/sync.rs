@@ -118,19 +118,6 @@ impl ExplorerStore {
             [fork_block as i64],
         )?;
         tx.execute(
-            "DELETE FROM jit_open_positions WHERE opened_block >= ?1",
-            [fork_block as i64],
-        )?;
-        // Journal rows from the abandoned chain are gone. Rebuild the open
-        // state from the surviving ordered journals instead of trusting the
-        // mutated table: a position opened before the fork and closed after it
-        // must come back as open, not disappear with the removed close.
-        tx.execute(
-            "DELETE FROM jit_blocks WHERE block_number >= ?1",
-            [fork_block as i64],
-        )?;
-        super::jit_positions::replay_jit_positions(&tx)?;
-        tx.execute(
             "DELETE FROM oracle_answers WHERE block_number >= ?1",
             [fork_block as i64],
         )?;
@@ -166,15 +153,12 @@ impl ExplorerStore {
             "DELETE FROM txs WHERE block_number BETWEEN ?1 AND ?2",
             "DELETE FROM tx_evidence WHERE block_number BETWEEN ?1 AND ?2",
             "DELETE FROM blocks WHERE block_number BETWEEN ?1 AND ?2",
-            "DELETE FROM jit_open_positions WHERE opened_block BETWEEN ?1 AND ?2",
-            "DELETE FROM jit_blocks WHERE block_number BETWEEN ?1 AND ?2",
             "DELETE FROM oracle_answers WHERE block_number BETWEEN ?1 AND ?2",
             "DELETE FROM reserve_rates WHERE block_number BETWEEN ?1 AND ?2",
             "DELETE FROM rejected_candidates WHERE block_number BETWEEN ?1 AND ?2",
         ] {
             tx.execute(sql, range)?;
         }
-        super::jit_positions::replay_jit_positions(&tx)?;
         tx.commit()?;
         Ok(())
     }

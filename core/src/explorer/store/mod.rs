@@ -19,7 +19,6 @@ pub(super) type PoolSwapRow = (String, Option<String>, String, String);
 pub(super) type PendingLabels = Vec<(Address, Option<Address>, u64)>;
 
 mod facts;
-mod jit_positions;
 mod labels;
 mod pnl;
 mod query;
@@ -34,21 +33,6 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
 use crate::explorer::types::MevEvent;
-
-/// One persisted open concentrated-liquidity position (`jit_open_positions`).
-///
-/// Persists open JIT Mint positions so cross-block JIT detection survives live restarts. A row
-/// is inserted on a Mint and deleted when the matching Burn arrives (or pruned
-/// once `opened_block` falls outside the block-window cap).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OpenPosition {
-    pub pool: Address,
-    pub owner: Address,
-    pub tick_lower: i32,
-    pub tick_upper: i32,
-    pub opened_block: u64,
-    pub liquidity: u128,
-}
 
 /// One persisted realized-MEV operation row (`mev_ops`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -137,15 +121,6 @@ pub struct TransferRow {
     pub amount: U256,
 }
 
-/// Ordered LP evidence for one block, persisted in the block-facts transaction.
-pub struct JitJournalInput<'a> {
-    pub block: &'a crate::explorer::jit_accounting::LpBlock,
-    /// Open-position retention window, in blocks.
-    pub window_blocks: u64,
-    /// Rebuild the materialized state from retained journals instead of
-    /// applying this block additively. Required for retries and backfill.
-    pub rebuild: bool,
-}
 
 /// Everything a single indexed block contributes to the store.
 pub struct BlockFactsInput<'a> {
@@ -164,8 +139,6 @@ pub struct BlockFactsInput<'a> {
     /// than the block hour's own historical quote.
     pub native_price_approximate: bool,
     pub token_prices: &'a std::collections::HashMap<Address, crate::explorer::pricing::TokenUsd>,
-    /// Receipt-local LP journal + open-position update, committed with the facts.
-    pub jit_journal: Option<JitJournalInput<'a>>,
 }
 
 /// One self-contained transaction evidence payload (`tx_evidence.payload_json`)
@@ -400,7 +373,6 @@ mod tests {
                 native_price_usd: Some(0.75),
                 native_price_approximate: false,
                 token_prices: p.token_prices,
-                jit_journal: None,
             })
             .unwrap()
     }
@@ -562,70 +534,6 @@ mod tests {
         assert!(capped[0].id < capped[1].id, "limit keeps the first rows");
     }
 
-    #[test]
-    fn jit_open_positions_roundtrip() {
-        let store = ExplorerStore::open_in_memory().unwrap();
-        let pool = address!("3333000000000000000000000000000000000003");
-        let owner = address!("2222000000000000000000000000000000000002");
-        store
-            .record_jit_open(&[OpenPosition {
-                pool,
-                owner,
-                tick_lower: -100,
-                tick_upper: 100,
-                opened_block: 500,
-                liquidity: 1000,
-            }])
-            .unwrap();
-        store
-            .record_jit_open(&[OpenPosition {
-                pool,
-                owner,
-                tick_lower: -200,
-                tick_upper: 200,
-                opened_block: 10,
-                liquidity: 7,
-            }])
-            .unwrap();
-
-        let open = store.open_positions(100).unwrap();
-        assert_eq!(open.len(), 1);
-        assert_eq!(open[0].liquidity, 1000);
-        assert_eq!(open[0].opened_block, 500);
-
-        store.close_jit_position(pool, owner, -100, 100).unwrap();
-        assert!(store
-            .open_positions(0)
-            .unwrap()
-            .iter()
-            .any(|p| p.tick_lower == -200));
-    }
-
-    #[test]
-    fn jit_positions_batch_close_removes_every_match() {
-        let store = ExplorerStore::open_in_memory().unwrap();
-        let pool = address!("3333000000000000000000000000000000000003");
-        let owner = address!("2222000000000000000000000000000000000002");
-        let positions: Vec<OpenPosition> = [(-100, 100), (-200, 200), (-300, 300)]
-            .into_iter()
-            .map(|(tick_lower, tick_upper)| OpenPosition {
-                pool,
-                owner,
-                tick_lower,
-                tick_upper,
-                opened_block: 10,
-                liquidity: 1,
-            })
-            .collect();
-        store.record_jit_open(&positions).unwrap();
-        store
-            .close_jit_positions(&[(pool, owner, -100, 100), (pool, owner, -300, 300)])
-            .unwrap();
-        let open = store.open_positions(0).unwrap();
-        assert_eq!(open.len(), 1);
-        assert_eq!(open[0].tick_lower, -200);
-    }
-
     fn liquidation_event(collateral: Address, debt: Address) -> MevEvent {
         let mut ev = sample_event(1);
         ev.kind = MevKind::Liquidation;
@@ -652,11 +560,11 @@ mod tests {
         let ev = liquidation_event(collateral, debt);
         let mut details = ev.details.as_object().cloned().unwrap_or_default();
         let (usd, conf) = liquidation_pnl(&ev, &prices, &mut details);
-        let details = serde_json::to_string(&details).unwrap_or_default();
         // 500 * $2 − 300 * $1 = 700
         assert!((usd.unwrap() - 700.0).abs() < 1e-9);
+        // Liquidation is always `O` basis: it can never claim `exact`.
         assert_eq!(conf, "inferred");
-        assert!(details.contains("LIQ_BONUS_APPROX"));
+        assert_eq!(details.get("pnl_basis").and_then(|v| v.as_str()), Some("O"));
     }
 
     #[test]
@@ -667,14 +575,12 @@ mod tests {
         let ev = liquidation_event(collateral, debt);
         let mut details = ev.details.as_object().cloned().unwrap_or_default();
         let (usd, conf) = liquidation_pnl(&ev, &prices, &mut details);
-        let details = serde_json::to_string(&details).unwrap_or_default();
-        // A5: when pricing is incomplete we return `None`, so details must
-        // carry no applied-fallback claim; only the `MULTI_ASSET_PRICING`
-        // reason marks the figure as incomplete.
+        // A5: when pricing is incomplete we return `None`; no fallback value
+        // is ever applied.
         assert!(usd.is_none());
         assert_eq!(conf, "inferred");
-        assert!(details.contains("MULTI_ASSET_PRICING"));
-        assert!(!details.contains("profit_usd_fallback"));
+        assert!(!details.contains_key("profit_usd_fallback"));
+        assert!(!details.contains_key("pnl_usd"));
     }
 
     #[test]
@@ -689,24 +595,7 @@ mod tests {
         assert!((usd.unwrap() - 200.0).abs() < 1e-9);
         // A19: liquidation is `O` basis, so it can never claim `exact`.
         assert_eq!(conf, "inferred");
-        assert!(details.contains("LIQ_SAME_ASSET"));
         assert!(details.contains("\"pnl_basis\":\"O\""));
-    }
-
-    #[test]
-    fn liquidation_pnl_skips_unconverted_qi() {
-        let qi = address!("5c0401e81bc07ca70fad469b451682c0d747ef1c");
-        let mut prices = std::collections::HashMap::new();
-        // Even if a feed somehow prices the qi address, skip when flagged.
-        prices.insert(qi, token_usd(10.0, 8));
-        let mut ev = liquidation_event(qi, qi);
-        ev.details["reasons"] = serde_json::json!(["QI_EXCHANGE_RATE_MISSING"]);
-        let mut details = ev.details.as_object().cloned().unwrap_or_default();
-        let (usd, conf) = liquidation_pnl(&ev, &prices, &mut details);
-        let details = serde_json::to_string(&details).unwrap_or_default();
-        assert!(usd.is_none());
-        assert_eq!(conf, "inferred");
-        assert!(details.contains("skipped_qi_unconverted"));
     }
 
     #[test]
@@ -719,8 +608,7 @@ mod tests {
         );
         let mut back_evt = sample_event(120);
         back_evt.ts = 1_700_000_101;
-        back_evt.kind = MevKind::Skim;
-        back_evt.details["values"] = serde_json::json!({"evidence_tier": "verified"});
+        back_evt.kind = MevKind::Liquidation;
         let mut arb_evt = sample_event(121);
         arb_evt.ts = 1_700_000_200;
         arb_evt.kind = MevKind::ArbAtomic;
@@ -761,14 +649,9 @@ mod tests {
         assert!(!senders.is_empty());
 
         let senders_back = store
-            .top_senders_filtered(1_699_999_000, 5, Some(MevKind::Skim), None)
-            .unwrap();
-        assert!(!senders_back.is_empty());
-
-        let misc = store
             .top_senders_filtered(1_699_999_000, 5, Some(MevKind::Liquidation), None)
             .unwrap();
-        assert!(misc.is_empty());
+        assert!(!senders_back.is_empty());
     }
 
     fn usdc_price() -> std::collections::HashMap<Address, crate::explorer::pricing::TokenUsd> {
@@ -805,10 +688,10 @@ mod tests {
         let mut back = sample_event(511);
         back.ts = day_b;
         back.tx_index = 4;
-        back.kind = MevKind::Skim;
-        // Classify always demotes skim to Inferred before persist.
+        back.kind = MevKind::Liquidation;
+        // Liquidation without full collateral/debt pricing persists NULL
+        // profit: its row stays visible but contributes nothing to totals.
         back.confidence = Confidence::Inferred;
-        back.details["values"] = serde_json::json!({"evidence_tier": "verified"});
         let mut swp_a = swap_leg(3, 0, usdc, 5_000_000);
         swp_a.pool = arb.pools[0];
         let mut swp_b = swap_leg(4, 0, usdc, 10_000_000);
@@ -842,8 +725,8 @@ mod tests {
             "volume {}",
             ov.volume_usd
         );
-        // 3.1.1: the skim keeps its row and observed amount, but its
-        // candidate value is not realized profit, so only the arb is priced.
+        // The liquidation row keeps its observed volume, but its unpriced
+        // P&L is not realized profit, so only the arb is priced.
         assert!((ov.gross_usd - 1.0).abs() < 1e-6, "gross {}", ov.gross_usd);
         assert!(ov.net_usd < ov.gross_usd, "net subtracts gas");
         assert!(ov.gas_usd > 0.0);
@@ -864,87 +747,27 @@ mod tests {
         assert_eq!(top.len(), 2);
         assert_eq!(top[0].kind, "arb_atomic");
         assert!(top[0].net_profit_usd.unwrap() > 0.0);
-        // The skim row remains visible with its observed amount but no net.
-        assert_eq!(top[1].kind, "skim");
+        // The liquidation row remains visible with its observed volume but no net.
+        assert_eq!(top[1].kind, "liquidation");
         assert!(top[1].net_profit_usd.is_none());
 
         assert_eq!(store.blocks_in_window(0).unwrap(), 2);
         assert_eq!(store.blocks_in_window(day_b).unwrap(), 1);
 
         let ov_k = store
-            .report_window_overview(0, Some(MevKind::Skim), None)
+            .report_window_overview(0, Some(MevKind::Liquidation), None)
             .unwrap();
         assert_eq!(ov_k.ops, 1);
         assert_eq!(
             ov_k.gross_usd, 0.0,
-            "candidate value is not realized profit"
+            "unpriced P&L is not realized profit"
         );
         assert_eq!(ov_k.net_usd, 0.0);
         assert_eq!(ov_k.quality.ops_unpriced, 1);
         assert_eq!(ov_k.quality.ops_inferred, 1);
         assert_eq!(
             store
-                .report_by_kind(0, Some(MevKind::Skim), None)
-                .unwrap()
-                .len(),
-            1
-        );
-    }
-
-    #[test]
-    fn report_announces_only_verified_skims() {
-        let store = ExplorerStore::open_in_memory().unwrap();
-        let mut verified = sample_event(600);
-        verified.kind = MevKind::Skim;
-        verified.confidence = Confidence::Inferred;
-        verified.tx_index = 1;
-        verified.details["values"] = serde_json::json!({"evidence_tier": "verified"});
-        let mut candidate = sample_event(601);
-        candidate.kind = MevKind::Skim;
-        candidate.confidence = Confidence::Inferred;
-        candidate.tx_index = 2;
-        candidate.details["values"] = serde_json::json!({"evidence_tier": "candidate"});
-        let mut rejected = sample_event(602);
-        rejected.kind = MevKind::Skim;
-        rejected.confidence = Confidence::Inferred;
-        rejected.tx_index = 3;
-        rejected.details["values"] = serde_json::json!({"evidence_tier": "rejected"});
-        seed_block(
-            &store,
-            SeedBlockParams {
-                block_number: 600,
-                block_hash: &b256!(
-                    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaae"
-                ),
-                ts: 1_700_000_600,
-                tx_count: 5,
-                swaps: &[],
-                events: &[verified.clone(), candidate.clone(), rejected.clone()],
-                token_prices: &std::collections::HashMap::new(),
-            },
-        );
-
-        let ov = store.report_window_overview(0, None, None).unwrap();
-        assert_eq!(ov.ops, 1, "only the verified skim is announced");
-        let kinds = store.report_by_kind(0, None, None).unwrap();
-        let skim = kinds.iter().find(|r| r.label == "skim").unwrap();
-        assert_eq!(skim.ops, 1);
-        let top = store.top_ops(0, 5, Some(MevKind::Skim), None).unwrap();
-        assert_eq!(top.len(), 1);
-        assert_eq!(top[0].eoa, format!("{:#x}", verified.searcher));
-        assert_eq!(store.op_count_since(0).unwrap(), 1);
-
-        // Candidate/rejected rows remain queryable for audit.
-        assert_eq!(
-            store
-                .ops_for_tx(&format!("{:#x}", candidate.tx_hash))
-                .unwrap()
-                .len(),
-            1
-        );
-        assert_eq!(
-            store
-                .ops_for_tx(&format!("{:#x}", rejected.tx_hash))
+                .report_by_kind(0, Some(MevKind::Liquidation), None)
                 .unwrap()
                 .len(),
             1
@@ -1113,7 +936,6 @@ mod tests {
                     native_price_usd,
                     native_price_approximate: false,
                     token_prices: &prices,
-                    jit_journal: None,
                 })
                 .unwrap();
         }
@@ -1729,367 +1551,6 @@ mod tests {
         assert!(
             (profit2 - 2.0).abs() < 1e-9,
             "revised quote must replace profit_usd, got {profit2}"
-        );
-    }
-
-    #[test]
-    fn reprice_range_uses_stored_prices_without_rewriting_identity() {
-        let store = ExplorerStore::open_in_memory().unwrap();
-        let token = address!("4444000000000000000000000000000000000004");
-        let mut prices = std::collections::HashMap::new();
-        prices.insert(token, token_usd(0.5, 6));
-        seed_block(
-            &store,
-            SeedBlockParams {
-                block_number: 100,
-                block_hash: &b256!(
-                    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-                ),
-                ts: 1_700_000_000,
-                tx_count: 1,
-                swaps: &[],
-                events: &[sample_event(100)],
-                token_prices: &prices,
-            },
-        );
-        let hour = crate::explorer::pricing::hour_bucket(1_700_000_000);
-        store.put_price(token, hour, 4.0, "test").unwrap();
-        let n = store
-            .reprice_range(100, 100, |addr| (addr == token).then_some(6))
-            .unwrap();
-        assert_eq!(n, 1);
-        let (profit, kind): (f64, String) = store
-            .conn
-            .query_row(
-                "SELECT profit_usd, kind FROM mev_ops WHERE block_number = 100",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .unwrap();
-        assert!(
-            (profit - 4.0).abs() < 1e-9,
-            "stored 4.0 quote, got {profit}"
-        );
-        assert_eq!(kind, "arb_atomic");
-    }
-
-    fn jit_accounting(
-        status: &str,
-        gross: Option<f64>,
-        ts: u64,
-    ) -> crate::explorer::jit_accounting::JitAccounting {
-        use crate::explorer::jit_accounting::{Gas, JitAccounting, Timeline, Valuation};
-        JitAccounting {
-            version: 1,
-            status: status.into(),
-            method: "v3_settled_cashflows".into(),
-            reasons: vec![],
-            pool: address!("3333000000000000000000000000000000000003"),
-            owner: address!("2222000000000000000000000000000000000002"),
-            beneficiary: None,
-            token0: address!("4444000000000000000000000000000000000004"),
-            token1: address!("5555000000000000000000000000000000000005"),
-            tick_lower: -10,
-            tick_upper: 10,
-            mint_amount0: Some("1000".into()),
-            mint_amount1: Some("2000".into()),
-            burn_amount0: Some("1000".into()),
-            burn_amount1: Some("2000".into()),
-            collect_amount0: Some("1100".into()),
-            collect_amount1: Some("2200".into()),
-            fee_amount0: Some("100".into()),
-            fee_amount1: Some("200".into()),
-            cashflow_amount0: Some("100".into()),
-            cashflow_amount1: Some("200".into()),
-            timeline: vec![
-                Timeline {
-                    kind: "mint".into(),
-                    block_number: 100,
-                    ts,
-                    tx_index: 0,
-                    log_index: 1,
-                    tx_hash: b256!(
-                        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-                    ),
-                    amount0: "1000".into(),
-                    amount1: "2000".into(),
-                    liquidity: "50".into(),
-                },
-                Timeline {
-                    kind: "collect".into(),
-                    block_number: 100,
-                    ts,
-                    tx_index: 1,
-                    log_index: 2,
-                    tx_hash: b256!(
-                        "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
-                    ),
-                    amount0: "1100".into(),
-                    amount1: "2200".into(),
-                    liquidity: "0".into(),
-                },
-            ],
-            gas: vec![Gas {
-                tx_hash: b256!("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
-                ts,
-                gas_used: "1".into(),
-                effective_gas_price_wei: "100".into(),
-                gas_cost_wei: "100".into(),
-            }],
-            baselines: vec![],
-            quotes: vec![],
-            valuation: Valuation {
-                gross_usd: gross,
-                gas_usd: Some(2.5),
-                net_profit_usd: gross.map(|g| g - 2.5),
-                paid_fees_usd: Some(0.25),
-                pricing_complete: gross.is_some(),
-            },
-            usd_approximate: true,
-        }
-    }
-
-    fn jit_event(block: u64, status: &str, gross: Option<f64>, ts: u64) -> MevEvent {
-        let mut ev = sample_event(block);
-        ev.kind = MevKind::Jit;
-        ev.profit_token = None;
-        ev.profit_amount = None;
-        ev.profit_tokens.clear();
-        ev.gas_cost_wei = U256::ZERO;
-        let accounting = jit_accounting(status, gross, ts);
-        ev.details = serde_json::json!({
-            "jit_accounting": serde_json::to_value(accounting).unwrap(),
-            "usd_approximate": gross.is_none(),
-        });
-        ev
-    }
-
-    fn jit_journal(
-        block_number: u64,
-        facts: Vec<crate::explorer::types::JitFact>,
-    ) -> crate::explorer::jit_accounting::LpBlock {
-        use crate::explorer::jit_accounting::{LpBlock, LpTx};
-        LpBlock {
-            block_number,
-            hash: B256::repeat_byte(block_number as u8),
-            parent_hash: (block_number > 0).then(|| B256::repeat_byte((block_number - 1) as u8)),
-            ts: block_number * 12,
-            complete: true,
-            txs: vec![LpTx {
-                tx_hash: B256::repeat_byte(0xaa),
-                tx_index: 0,
-                from: address!("1111000000000000000000000000000000000001"),
-                to: Some(address!("3333000000000000000000000000000000000003")),
-                facts,
-                transfers: vec![],
-                swaps: vec![],
-                gas: None,
-                other_activity: false,
-            }],
-            swaps: vec![],
-        }
-    }
-
-    fn jit_fact(is_mint: bool, liquidity: u128) -> crate::explorer::types::JitFact {
-        crate::explorer::types::JitFact {
-            tx_index: 0,
-            log_index: 1,
-            pool: address!("3333000000000000000000000000000000000003"),
-            owner: address!("1111000000000000000000000000000000000001"),
-            tick_lower: -10,
-            tick_upper: 10,
-            is_mint,
-            is_collect: false,
-            sender: is_mint.then_some(address!("1111000000000000000000000000000000000001")),
-            recipient: None,
-            liquidity,
-            amount0: U256::ZERO,
-            amount1: U256::ZERO,
-            bin_amm: false,
-        }
-    }
-
-    fn persist_journal(
-        store: &ExplorerStore,
-        journal: &crate::explorer::jit_accounting::LpBlock,
-        rebuild: bool,
-    ) {
-        let hash = journal.hash;
-        let prices = std::collections::HashMap::new();
-        store
-            .insert_block_facts(BlockFactsInput {
-                block_number: journal.block_number,
-                block_hash: &hash,
-                ts: journal.ts,
-                base_fee_gwei: Some(1.0),
-                tx_count: 1,
-                txs: &[],
-                swaps: &[],
-                transfers: &[],
-                events: &[],
-                tx_evidence: &[],
-                native_price_usd: None,
-                native_price_approximate: false,
-                token_prices: &prices,
-                jit_journal: Some(JitJournalInput {
-                    block: journal,
-                    window_blocks: 1_000,
-                    rebuild,
-                }),
-            })
-            .unwrap();
-    }
-
-    /// A retried block must not add its Mint twice; an older block must use
-    /// the journal state at that point, not positions from later blocks.
-    #[test]
-    fn jit_retry_and_backfill_are_idempotent_and_as_of() {
-        let store = ExplorerStore::open_in_memory().unwrap();
-        let open = jit_journal(10, vec![jit_fact(true, 100)]);
-        persist_journal(&store, &open, false);
-        assert_eq!(store.open_positions(0).unwrap()[0].liquidity, 100);
-
-        persist_journal(&store, &open, true);
-        assert_eq!(
-            store.open_positions(0).unwrap()[0].liquidity,
-            100,
-            "retry must not double the mint"
-        );
-
-        let partial = jit_journal(11, vec![jit_fact(false, 40)]);
-        persist_journal(&store, &partial, false);
-        assert_eq!(store.open_positions(0).unwrap()[0].liquidity, 60);
-
-        // As-of block 11 sees the Mint but not the future partial burn.
-        assert_eq!(
-            store.open_positions_as_of(11, 10).unwrap()[0].liquidity,
-            100
-        );
-        assert_eq!(store.open_positions_as_of(12, 10).unwrap()[0].liquidity, 60);
-
-        let add = jit_journal(12, vec![jit_fact(true, 20)]);
-        persist_journal(&store, &add, false);
-        let pos = &store.open_positions(0).unwrap()[0];
-        assert_eq!(pos.liquidity, 80);
-        assert_eq!(pos.opened_block, 10, "earliest opening is retained");
-    }
-
-    /// JIT profit is the reconciled valuation, never the classifier's old
-    /// in-range fee estimate. Gas is the per-receipt valuation too.
-    #[test]
-    fn jit_profit_comes_only_from_its_valuation() {
-        let store = ExplorerStore::open_in_memory().unwrap();
-        let prices = std::collections::HashMap::new();
-        seed_block(
-            &store,
-            SeedBlockParams {
-                block_number: 900,
-                block_hash: &b256!(
-                    "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
-                ),
-                ts: 1_700_000_000,
-                tx_count: 2,
-                swaps: &[],
-                events: &[jit_event(900, "verified", Some(12.5), 1_700_000_000)],
-                token_prices: &prices,
-            },
-        );
-        let op = store.ops_in_range(900, 900, &[], None).unwrap().remove(0);
-        assert!((op.profit_usd.unwrap() - 12.5).abs() < 1e-9);
-        assert!((op.gas_cost_usd.unwrap() - 2.5).abs() < 1e-9);
-        assert!((op.net_profit_usd.unwrap() - 10.0).abs() < 1e-9);
-    }
-
-    /// An unverified cycle stores NULL profit, not the old estimate and not 0.
-    #[test]
-    fn unverified_jit_has_null_profit() {
-        let store = ExplorerStore::open_in_memory().unwrap();
-        let prices = std::collections::HashMap::new();
-        seed_block(
-            &store,
-            SeedBlockParams {
-                block_number: 901,
-                block_hash: &b256!(
-                    "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
-                ),
-                ts: 1_700_000_000,
-                tx_count: 2,
-                swaps: &[],
-                events: &[jit_event(901, "unavailable", None, 1_700_000_000)],
-                token_prices: &prices,
-            },
-        );
-        let op = store.ops_in_range(901, 901, &[], None).unwrap().remove(0);
-        assert_eq!(op.profit_usd, None);
-        assert_eq!(op.net_profit_usd, None);
-    }
-
-    /// Repricing JIT with missing quotes must clear the stale figure, then
-    /// restore it with the same evaluator once quotes exist.
-    #[test]
-    fn jit_reprice_clears_stale_profit_then_restores_from_quotes() {
-        let store = ExplorerStore::open_in_memory().unwrap();
-        let prices = std::collections::HashMap::new();
-        let ts = 7_200u64;
-        seed_block(
-            &store,
-            SeedBlockParams {
-                block_number: 902,
-                block_hash: &b256!(
-                    "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
-                ),
-                ts,
-                tx_count: 2,
-                swaps: &[],
-                events: &[jit_event(902, "verified", Some(99.0), ts)],
-                token_prices: &prices,
-            },
-        );
-        let decimals = |addr: Address| {
-            (addr == address!("4444000000000000000000000000000000000004")
-                || addr == address!("5555000000000000000000000000000000000005"))
-            .then_some(6)
-        };
-        store.reprice_range(902, 902, decimals).unwrap();
-        let op = store.ops_in_range(902, 902, &[], None).unwrap().remove(0);
-        assert_eq!(op.profit_usd, None, "missing quotes clear stale profit");
-        assert_eq!(op.net_profit_usd, None);
-        assert_eq!(
-            op.gas_cost_usd, None,
-            "missing native quote must clear stale gas instead of keeping it"
-        );
-
-        let hour = ts / 3600;
-        store
-            .put_price(
-                address!("4444000000000000000000000000000000000004"),
-                hour,
-                1.0,
-                "t",
-            )
-            .unwrap();
-        store
-            .put_price(
-                address!("5555000000000000000000000000000000000005"),
-                hour,
-                1.0,
-                "t",
-            )
-            .unwrap();
-        store.put_price(Address::ZERO, hour, 1.0, "t").unwrap();
-        store.reprice_range(902, 902, decimals).unwrap();
-        let op = store.ops_in_range(902, 902, &[], None).unwrap().remove(0);
-        // Gross = (1100+2200 - 1000-2000) / 1e6 = 0.0003; gas = 100 wei.
-        let expected = 300.0 / 1e6;
-        assert!(
-            (op.profit_usd.unwrap() - expected).abs() < 1e-12,
-            "{:?}",
-            op.profit_usd
-        );
-        assert!(
-            (op.net_profit_usd.unwrap() - (expected - 100.0 / 1e18)).abs() < 1e-15,
-            "{:?}",
-            op.net_profit_usd
         );
     }
 }

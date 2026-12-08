@@ -130,12 +130,9 @@ fn tx(
         liquidations: vec![],
         flashloans: vec![],
         buy_collaterals: vec![],
-        jit: vec![],
-        v2_pair_ops: vec![],
         oracle_updates: vec![],
         reserve_updates: vec![],
         rate_cache_updates: vec![],
-        keepers: vec![],
         epoch_rewards: vec![],
         gmx_events: vec![],
         ..Default::default()
@@ -143,10 +140,9 @@ fn tx(
 }
 
 fn block(txs: Vec<TxInput>) -> BlockInput {
-    BlockInput {
-        block: BLOCK_NUMBER,
-        ..fixtures::block(txs)
-    }
+    let mut input = fixtures::block(txs);
+    input.block_number = BLOCK_NUMBER;
+    input
 }
 
 /// No-op filler: carries no swaps or transfers, so it cannot anchor or
@@ -617,7 +613,7 @@ pub fn causal_labeled_set() -> Vec<LabeledCase> {
                     ),
                     closer,
                 ]);
-                input.tip_sinks.insert(coinbase);
+                input.ctx.tip_sink_addresses.insert(coinbase);
                 input
             },
         },

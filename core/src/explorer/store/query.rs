@@ -349,6 +349,36 @@ impl ExplorerStore {
             }
         }
     }
+
+    /// Native USD price at the hour bucket nearest `ts` (native keyed at
+    /// `0x…0` / `0x0`). Drives the USD→wei conversion for the detector-vs-
+    /// realized verdict when a trace native delta is unavailable.
+    ///
+    /// `ts` is epoch seconds and is divided down to an hour bucket before
+    /// matching, because `prices.hour` stores hour buckets, not seconds. The
+    /// exact bucket wins; otherwise only observations at or before it within
+    /// 24h are considered. A future quote is never used, so repricing a
+    /// historical block cannot borrow a later price.
+    pub fn native_price_near(&self, ts: u64) -> anyhow::Result<Option<f64>> {
+        let bucket = ts / 3600;
+        let mut stmt = self.conn.prepare(
+            "SELECT usd FROM prices
+             WHERE token IN (
+               '0x0000000000000000000000000000000000000000',
+               '0x0')
+               AND hour <= ?1 AND hour > ?1 - 24
+             ORDER BY hour DESC LIMIT 1",
+        )?;
+        let mut rows = stmt.query([bucket as i64])?;
+        Ok(match rows.next()? {
+            Some(row) => {
+                let usd: f64 = row.get(0)?;
+                (usd.is_finite() && usd > 0.0).then_some(usd)
+            }
+            None => None,
+        })
+    }
+
     /// Reconstruct the `MevOpportunity` list recorded for a run id
     /// (SQLite-backed `report`). Rows whose strategy string cannot be parsed
     /// are skipped with a warning. Fields not persisted in the `opportunities`
@@ -767,8 +797,8 @@ mod filter_tests {
 
     #[test]
     fn filter_clause_takes_enums_not_strings() {
-        let s = report_filter_clause(Some(MevKind::Skim), Some(Confidence::Exact));
-        assert!(s.contains("kind = 'skim'"));
+        let s = report_filter_clause(Some(MevKind::Liquidation), Some(Confidence::Exact));
+        assert!(s.contains("kind = 'liquidation'"));
         assert!(s.contains("confidence = 'exact'"));
         assert!(s.contains("evidence_tier") && s.contains("'verified'"));
     }

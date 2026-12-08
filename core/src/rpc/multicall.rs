@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! Multicall3 batched `eth_call` helper — resolves pool metadata in bulk.
 //!
 //! Multicall3 is deployed at the same deterministic address on every supported

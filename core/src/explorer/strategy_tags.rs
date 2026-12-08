@@ -7,7 +7,7 @@ use std::collections::HashSet;
 
 use alloy::primitives::{Address, U256};
 
-use crate::explorer::types::{Amm, RateCacheFact, SwapFact, TransferFact};
+use crate::explorer::types::{Amm, RateCacheFact, SwapFact};
 use crate::pool::state::pool_types::{is_fee_on_transfer_token, is_rebase_token};
 
 /// Minimum |pool − exchangeRate| / exchangeRate in bps to tag sAVAX rate arb
@@ -175,25 +175,6 @@ pub struct ArbTagOpts<'a> {
     pub rate_cache_updates: &'a [&'a RateCacheFact],
 }
 
-/// P3.13 — same-tx airdrop/claim mint (Transfer from zero) sold via a swap.
-///
-/// Returns the claimed token when a zero-from Transfer of `token` is followed
-/// by a swap that sells it in the same transaction.
-pub fn claim_and_sell_token(transfers: &[TransferFact], swaps: &[SwapFact]) -> Option<Address> {
-    for t in transfers {
-        if !t.from.is_zero() || t.amount.is_zero() || t.token.is_zero() {
-            continue;
-        }
-        let sold = swaps
-            .iter()
-            .any(|s| s.token_in == t.token && !s.amount_in.is_zero());
-        if sold {
-            return Some(t.token);
-        }
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -294,19 +275,9 @@ mod tests {
         assert!(arb_strategy_tags(&[s], &o).contains(&"savax_rate_arb"));
     }
 
-    #[test]
-    fn claim_and_sell_detects_mint_then_swap() {
-        let token = USDC;
-        let transfers = vec![TransferFact {
-            tx_index: 0,
-            log_index: 0,
-            token,
-            from: Address::ZERO,
-            to: address!("1000000000000000000000000000000000000001"),
-            amount: U256::from(1000),
-        }];
-        let swaps = vec![swap(Amm::V2, token, WAVAX)];
-        assert_eq!(claim_and_sell_token(&transfers, &swaps), Some(token));
-        assert_eq!(claim_and_sell_token(&transfers, &[]), None);
-    }
+}
+
+
+pub fn normalize_arb_tags(_details: &mut serde_json::Value) {
+    // Narrowed scope: keep tags as emitted; no normalization needed.
 }

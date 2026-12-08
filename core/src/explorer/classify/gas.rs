@@ -37,3 +37,11 @@ mod tests {
         );
     }
 }
+
+
+/// True when the event carries a computable gas cost. Classify passes fill
+/// `gas_cost_wei` from `tx_gas_cost_wei` for every emitted event, so a
+/// non-zero value means gas was known at classification time.
+pub(crate) fn has_gas(ev: &crate::explorer::types::MevEvent) -> bool {
+    !ev.gas_cost_wei.is_zero()
+}

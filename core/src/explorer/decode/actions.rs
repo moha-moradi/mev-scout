@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! First-class LB/DLMM action events: reward claims, bin-token batches and
 //! bin reward accumulator updates.
 //!

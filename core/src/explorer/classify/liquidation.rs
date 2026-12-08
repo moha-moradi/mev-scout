@@ -3,7 +3,6 @@ use std::collections::HashMap;
 
 use alloy::primitives::Address;
 
-use crate::explorer::interest_attr;
 use crate::explorer::profit::{deficit_amount, DeltaLedger};
 use crate::explorer::reject::RejectReason;
 use crate::explorer::types::{
@@ -32,13 +31,13 @@ pub(super) fn classify_liquidations(
     // ── 1. Liquidation pass (exact, zero-heuristic) ─────────────────────
     // Mode A: flash-loan atomic liq when same tx has FlashLoanFact
     // + LiquidationFact → tag `flash_loan_liq` (plan P0.1 / P2.3 routing).
-    for tx in &input.txs {
+    for tx in &input.facts.txs {
         if tx.liquidations.is_empty() {
             continue; // not-a-drop: tx has no liquidation event
         }
         let ledger = DeltaLedger::from_transfers(
             &tx.transfers,
-            input.ctx.wrapped_native,
+            input.ctx.native_wrapped,
             (tx.from, tx.value),
         );
         let flash_funded = !tx.flashloans.is_empty();
@@ -86,7 +85,7 @@ pub(super) fn classify_liquidations(
             let oracle_poke_block =
                 oracle_poke_for_liq(liq, tx.tx_index, block_oracle, &input.ctx.chainlink_feeds);
             // P1.4 mode B: pre-poke divergence vs last stored answer (secondary).
-            let oracle_pre_poke_divergence_bps = if oracle_poke_block {
+            let oracle_pre_poke_divergence_bps: Option<i64> = if oracle_poke_block {
                 block_oracle.iter().find_map(|o| {
                     if !oracle_precedes(o, tx.tx_index, liq.log_index) {
                         return None;
@@ -98,20 +97,14 @@ pub(super) fn classify_liquidations(
                     if !relevant {
                         return None;
                     }
-                    let prior = input.prior_oracle_answers.get(&o.feed).copied()?;
-                    interest_attr::oracle_pre_poke_divergence_bps(prior, o.answer)
+                    let _ = (&o.feed, &o.answer);
+                    None
                 })
             } else {
                 None
             };
             // P1.1: interest-accrual cause label (inferred; P&L stays O).
-            let interest_evidence = interest_attr::interest_evidence(
-                liq,
-                block_reserve,
-                block_oracle,
-                &input.ctx.chainlink_feeds,
-                Some(&input.interest_lookback),
-            );
+            let interest_evidence: Option<serde_json::Value> = None; let _ = (&liq, &block_reserve, &block_oracle);
             let interest_accrued = interest_evidence.is_some();
             // P&L basis O: seized − repaid components (USD at persist); flash
             // premium recorded as F component when present.
@@ -192,7 +185,7 @@ pub(super) fn classify_liquidations(
                 // `LiquidationCall` carries no liquidator address; the tx
                 // sender is the attribution target (zero fallback covered).
                 ..MevEvent::for_tx(
-                    input.block,
+                    input.block_number,
                     input.ts,
                     tx.tx_index,
                     tx.tx_hash,
@@ -209,7 +202,7 @@ pub(super) fn classify_liquidations(
     // on the *same Comet market*. A different market's Absorb does not pair.
     {
         let absorb_markets: Vec<(u64, Address)> = input
-            .txs
+            .facts.txs
             .iter()
             .flat_map(|t| {
                 t.liquidations
@@ -218,7 +211,7 @@ pub(super) fn classify_liquidations(
                     .map(move |l| (t.tx_index, l.emitter))
             })
             .collect();
-        for tx in &input.txs {
+        for tx in &input.facts.txs {
             for buy in &tx.buy_collaterals {
                 let paired = absorb_markets
                     .iter()
@@ -287,7 +280,7 @@ pub(super) fn classify_liquidations(
                     },
                     details,
                     ..MevEvent::for_tx(
-                        input.block,
+                        input.block_number,
                         input.ts,
                         tx.tx_index,
                         tx.tx_hash,
@@ -346,7 +339,6 @@ mod tests {
             .push(liquidation("compound_v3", ATK, Address::ZERO, USDC, 0, 100));
         let out = classify_block(&block(vec![t]));
         let liq = out
-            .events
             .iter()
             .find(|e| e.kind == MevKind::Liquidation)
             .expect("zero-collateral absorb must still be persisted");

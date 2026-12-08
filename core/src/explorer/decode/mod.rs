@@ -1,4 +1,5 @@
-//! Receipt-log decoders for the explorer's forensic layer.
+#![allow(dead_code)]
+//! Receipt-log decoders for the explorer's forensic layer (narrowed scope).
 //!
 //! Works directly on `LogData` entries from `ReceiptData` (the bulk-receipt
 //! path) rather than `ExecutedLog` (the replay path), so the explorer never
@@ -11,8 +12,11 @@
 //!   Morpho Blue / Silo V2 / Euler V2 liquidations ( / /)
 //! - flash-loan events: Aave V2/V3, Balancer V2, Uniswap V3 `Flash`,
 //!   Morpho Blue, LFJ/Trader Joe LB 2.0 and 2.1/2.2
-//! - V3 `Mint`/`Burn` (JIT positions)
-//! - UniV2 `Sync`/`Mint`/`Burn` (skim exclusion)
+//! - oracle / reserve / rate-cache facts and GMX ADL signals (strategy tags)
+//!
+//! Legacy `jit` / `actions` decoders (V3 `Mint`/`Burn`, LB bins, LP-action
+//! facts) are masked dead code awaiting removal with the narrowed scope; no
+//! live classify pass consumes them.
 //!
 //! Swap token direction is resolved by pairing each swap log with the ERC-20
 //! Transfer legs that move tokens into/out of the pool in the same tx
@@ -32,26 +36,26 @@ mod transfer;
 #[cfg(test)]
 mod tests;
 
-pub use actions::{decode_lb_reward_accumulator, decode_lb_transfer_batch, decode_reward_claim};
-pub(crate) use aggregator::aggregator_router_version;
-pub use aggregator::dedup_aggregator_facts;
+
+
 // Topic pins are consumed by `chain::events` tests and decode unit tests.
 #[allow(unused_imports)]
 pub use aggregator::{
     LEGACY_ROUTER_SWAP_TOPIC, ONEINCH_SWAPPED_TOPIC, PARASWAP_SWAPPED_TOPIC,
     PARASWAP_SWAPPED_V3_TOPIC, ZRX_FILL_TOPIC,
 };
-pub use attach::attach_swap_tokens;
-pub use flash_loan::{decode_flash_loan, flash_loan_funding_tag, infer_v2_flash_swap};
-pub use jit::{decode_lb_bins_liquidity, decode_v3_mint_burn};
-pub use liquidation::{decode_buy_collateral, decode_liquidation, remap_liquidation_protocol};
+
 pub use sentinels::{is_unresolved_token, TOKEN0_SENTINEL, TOKEN1_SENTINEL};
+pub use attach::attach_swap_tokens;
+pub use aggregator::dedup_aggregator_facts;
+pub use flash_loan::{decode_flash_loan, flash_loan_funding_tag, infer_v2_flash_swap};
+pub use liquidation::{decode_buy_collateral, decode_liquidation, remap_liquidation_protocol};
 pub use signals::{
-    decode_epoch_reward, decode_gmx_event, decode_keeper, decode_oracle_update,
-    decode_rate_cache_update, decode_reserve_data,
+    decode_epoch_reward, decode_gmx_event, decode_oracle_update, decode_reserve_data,
+    decode_rate_cache_update,
 };
 pub use swap::decode_swap;
-pub use transfer::{decode_transfer, decode_v2_pair_op};
+pub use transfer::decode_transfer;
 
 use std::collections::HashMap;
 use std::sync::OnceLock;

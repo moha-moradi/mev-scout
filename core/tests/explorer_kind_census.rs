@@ -63,22 +63,26 @@ use rusqlite::Connection;
 /// this list against the `mev_ops.kind` CHECK constraint, so a new variant or
 /// a spelling drift fails the static gate instead of silently dropping kinds
 /// from the census join.
-const ALL_KINDS: &[MevKind] = &[
-    MevKind::Liquidation,
-    MevKind::Jit,
-    MevKind::Skim,
-    MevKind::LiquidityRemove,
-    MevKind::LiquidityAdd,
-    MevKind::RewardClaim,
-    MevKind::ArbAtomic,
-    MevKind::Utility,
-];
+const ALL_KINDS: &[MevKind] = &[MevKind::Liquidation, MevKind::ArbAtomic];
 
 /// Kind labels that survived in the `mev_ops.kind` CHECK constraint of the
-/// landed V1/V8 migrations. Rows written before the removal keep these
-/// verbatim (read-only, never re-labelled); the census excludes them. A
-/// backrun is now an `arb_atomic` row carrying the `backrun` tag.
-const RETIRED_KINDS: &[&str] = &["sandwich", "frontrun", "jit_arb", "backrun"];
+/// landed V1/V8/V16 migrations. Rows written before the removal keep these
+/// verbatim (read-only, never re-labelled); the census excludes them from the
+/// precedence join. A backrun is now an `arb_atomic` row carrying the
+/// `backrun` tag; jit/skim/utility and the LB/DLMM action kinds no longer
+/// emit rows at all.
+const RETIRED_KINDS: &[&str] = &[
+    "sandwich",
+    "frontrun",
+    "jit_arb",
+    "backrun",
+    "jit",
+    "skim",
+    "utility",
+    "liquidity_add",
+    "liquidity_remove",
+    "reward_claim",
+];
 
 /// Every kind the CHECK constraint accepts: the emittable kinds plus the
 /// retired labels kept for historical rows.
@@ -547,23 +551,19 @@ fn census_sql_prepares_against_real_schema() -> anyhow::Result<()> {
     let pairs: Vec<(String, String, i64)> = query_tuples(&mem, &census_pairs_sql())?;
     assert_eq!(
         pairs,
-        vec![
-            ("arb_atomic".into(), "jit".into(), 1),
-            ("arb_atomic".into(), "liquidation".into(), 1),
-            ("skim".into(), "utility".into(), 1),
-        ],
+        vec![("arb_atomic".into(), "liquidation".into(), 1)],
         "pair enumeration / counts wrong (dup same-kind rows must not double-count; \
-         retired sandwich/backrun labels on block 200 are excluded from the prec join)"
+         retired labels — jit/skim/utility on blocks 100-300, sandwich/backrun on \
+         block 200 — are excluded from the prec join, so only the liquidation+arb \
+         pair survives)"
     );
 
     let usd: Vec<(String, String, i64, f64)> = query_tuples(&mem, &census_usd_sql())?;
     let expect_usd: Vec<(&str, &str, i64, f64)> = vec![
-        // Ordered by the loser's gross. ArbAtomic (precedence 4) loses to
-        // Liquidation (1) and Jit (2), so those costs are the arb row. The
-        // retired sandwich/backrun labels on block 200 contribute no census pair.
-        ("arb_atomic", "jit", 1, 5.0),
+        // Ordered by the loser's gross. ArbAtomic (precedence 1) loses to
+        // Liquidation (0), so the cost is the arb row's gross. The retired
+        // labels contribute no census pair.
         ("arb_atomic", "liquidation", 1, 3.0),
-        ("skim", "utility", 1, 0.0), // NULL gross (unpriced) contributes 0
     ];
     assert_eq!(usd.len(), expect_usd.len(), "usd row count");
     for (got, want) in usd.iter().zip(&expect_usd) {
@@ -659,11 +659,12 @@ fn seed_collisions(conn: &Connection) -> anyhow::Result<()> {
         "
         INSERT INTO mev_ops (block_number, tx_index, tx_hash, ts, kind, eoa, confidence,
                              detector, created_at, profit_usd) VALUES
-          -- block 100 tx 0: liquidation + arb (the A15 brief's dangerous pair;
-          -- today's precedence deletes the $10 liquidation label)
+          -- block 100 tx 0: liquidation + arb (the A15 brief's dangerous
+          -- pair; precedence keeps the liquidation row, the arb row loses)
           (100, 0, '0xa1', 1, 'liquidation', '0xe1', 'exact', 'census-test', 1, 10.0),
           (100, 0, '0xa2', 1, 'arb_atomic',  '0xe1', 'exact', 'census-test', 1, 3.0),
-          -- block 100 tx 1: jit + arb
+          -- block 100 tx 1: retired jit + arb — no census pair (jit is out
+          -- of the prec join)
           (100, 1, '0xa3', 1, 'jit',         '0xe2', 'exact', 'census-test', 1, 2.0),
           (100, 1, '0xa4', 1, 'arb_atomic',  '0xe2', 'exact', 'census-test', 1, 5.0),
           -- block 100 tx 2: single kind → no collision
@@ -672,7 +673,8 @@ fn seed_collisions(conn: &Connection) -> anyhow::Result<()> {
           (200, 0, '0xa6', 2, 'sandwich',    '0xe4', 'exact', 'census-test', 1, 1.0),
           (200, 0, '0xa7', 2, 'backrun',     '0xe4', 'exact', 'census-test', 1, 4.0),
           (200, 0, '0xa8', 2, 'arb_atomic',  '0xe4', 'exact', 'census-test', 1, 9.0),
-          -- block 300 tx 0: loser kind wholly unpriced (NULL gross → 0)
+          -- block 300 tx 0: two retired kinds (skim/utility) — must still
+          -- count for the multi-kind guard but yield no census pair
           (300, 0, '0xa9', 3, 'skim',        '0xe5', 'exact', 'census-test', 1, 1.5),
           (300, 0, '0xaa', 3, 'utility',     '0xe5', 'exact', 'census-test', 1, NULL),
           -- block 400: two kinds but NULL tx_index → must not collide

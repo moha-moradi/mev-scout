@@ -7,15 +7,13 @@
 #![cfg_attr(feature = "test-util", allow(unused_imports))]
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 
 use alloy::primitives::{address, Address, B256, U256};
 
 use crate::explorer::classify::{BlockContext, BlockInput, TxInput};
 use crate::explorer::profit::ProfitTokenPolicy;
 use crate::explorer::types::{
-    Amm, FlashLoanFact, JitFact, LegSource, LiquidationFact, MevEvent, MevKind, SwapFact,
-    TransferFact,
+    Amm, FlashLoanFact, LegSource, LiquidationFact, MevEvent, MevKind, SwapFact, TransferFact,
 };
 
 pub const ATK: Address = address!("1000000000000000000000000000000000000001");
@@ -67,25 +65,6 @@ pub fn liquidation(
         collateral_amount: U256::from(collateral_amount),
         debt_to_cover: U256::from(debt_to_cover),
         bad_debt_assets: U256::ZERO,
-    }
-}
-
-pub fn jit(tx_index: u64, is_mint: bool) -> JitFact {
-    JitFact {
-        tx_index,
-        log_index: 0,
-        pool: POOL_A,
-        owner: ATK,
-        tick_lower: -100,
-        tick_upper: 100,
-        is_mint,
-        is_collect: false,
-        sender: is_mint.then_some(ATK),
-        recipient: None,
-        liquidity: 1000,
-        amount0: U256::from(5),
-        amount1: U256::from(5),
-        bin_amm: false,
     }
 }
 
@@ -180,12 +159,9 @@ pub fn tx(
         liquidations: vec![],
         flashloans: vec![],
         buy_collaterals: vec![],
-        jit: vec![],
-        v2_pair_ops: vec![],
         oracle_updates: vec![],
         reserve_updates: vec![],
         rate_cache_updates: vec![],
-        keepers: vec![],
         epoch_rewards: vec![],
         gmx_events: vec![],
         ..Default::default()
@@ -210,33 +186,48 @@ pub fn tx_to(
 
 pub fn block(txs: Vec<TxInput>) -> BlockInput {
     BlockInput {
-        block: 12345,
+        block_number: 12345,
         ts: 1_700_000_000,
+        base_fee_gwei: None,
+        facts: crate::explorer::classify::BlockFacts {
+            txs,
+            unmapped_logs: vec![],
+            spender_owners: HashMap::new(),
+            c_token_underlyings: HashMap::new(),
+        },
         ctx: BlockContext {
-            wrapped_native: WNATIVE,
+            native_wrapped: WNATIVE,
             profit_policy: ProfitTokenPolicy {
                 priority: vec![USDC],
                 wrapped_native: WNATIVE,
                 weth: WNATIVE,
             },
-            ..BlockContext::for_tests()
+            ..test_context()
         },
-        open_positions: vec![],
-        interest_lookback: Default::default(),
-        prior_oracle_answers: HashMap::new(),
-        savax_exchange_rate_wad: None,
-        tip_sinks: HashSet::new(),
-        txs,
     }
 }
 
-pub fn block_with_v2(txs: Vec<TxInput>, v2_like: &[Address]) -> BlockInput {
-    let mut input = block(txs);
-    input.ctx.v2_like_pools = Arc::new(v2_like.iter().copied().collect());
-    // Skim gate needs the pair's own token universe. Tests that exercise a
-    // different pair must set `ctx.pool_tokens` explicitly.
-    input.ctx.pool_tokens = Arc::new(v2_like.iter().map(|p| (*p, (USDC, TOKA))).collect());
-    input
+/// Empty-but-valid context for synthetic unit tests.
+pub fn test_context() -> BlockContext {
+    BlockContext {
+        chain: "test".to_string(),
+        pool_tokens: HashMap::new(),
+        pool_dex: HashMap::new(),
+        lending_pools: HashSet::new(),
+        comptroller_markets: HashSet::new(),
+        liquidation_protocol_aliases: HashMap::new(),
+        c_token_underlyings: HashMap::new(),
+        chainlink_feeds: HashMap::new(),
+        savax: None,
+        gmx_event_emitters: HashSet::new(),
+        gmx_market_tokens: HashSet::new(),
+        tip_sink_addresses: HashSet::new(),
+        stable_usd_tokens: HashSet::new(),
+        native_wrapped: WNATIVE,
+        profit_policy: ProfitTokenPolicy::default(),
+        causal_window_txs: crate::explorer::classify::CAUSAL_WINDOW_TXS,
+        causal_price_min_pct: crate::explorer::classify::CAUSAL_PRICE_MIN_PCT,
+    }
 }
 
 pub fn event_of(events: &[MevEvent], kind: MevKind) -> &MevEvent {

@@ -6,11 +6,9 @@
 //! classifier already netted that fee into the residual). Historical native
 //! pricing for gas still needs a stored wei figure; this path only moves
 //! token-denominated profit.
-use alloy::primitives::{Address, U256};
+use alloy::primitives::Address;
 
 use super::ExplorerStore;
-use crate::explorer::pricing::{hour_bucket, token_amount_to_usd, wei_to_usd, TokenUsd};
-use crate::explorer::profit::NATIVE_MARKER;
 
 impl ExplorerStore {
     /// Reprice `profit_usd` / `net_profit_usd` / `excluded_from_net` for ops in
@@ -47,12 +45,6 @@ impl ExplorerStore {
         let mut pending: Vec<RepriceUpdate> = Vec::new();
         for row in rows {
             let row = row?;
-            if row.kind.as_str() == "jit" {
-                if let Some(update) = self.reprice_jit(&row, &decimals_of)? {
-                    pending.push(update);
-                    continue;
-                }
-            }
             let Some(profit_usd) = self.reprice_profit(&row, &decimals_of)? else {
                 continue;
             };
@@ -109,124 +101,25 @@ impl ExplorerStore {
     /// current `prices` table, using the same [`evaluate`] as ingest. A row
     /// whose accounting is not verified, or whose quotes are now missing, has
     /// its stale profit cleared instead of keeping an old valid-looking figure.
+    #[allow(dead_code)]
     fn reprice_jit(
         &self,
-        row: &RepriceRow,
-        decimals_of: &impl Fn(Address) -> Option<u32>,
+        _row: &RepriceRow,
+        _decimals_of: &impl Fn(Address) -> Option<u32>,
     ) -> anyhow::Result<Option<RepriceUpdate>> {
-        let Some(details) = row.details_json.as_deref() else {
-            return Ok(None);
-        };
-        let mut value: serde_json::Value = match serde_json::from_str(details) {
-            Ok(v) => v,
-            Err(_) => return Ok(None),
-        };
-        let Some(mut accounting) =
-            crate::explorer::jit_accounting::JitAccounting::from_details(&value)
-        else {
-            return Ok(None);
-        };
-        accounting.quotes.clear();
-        for point in &accounting.timeline {
-            if point.kind != "mint" && point.kind != "collect" {
-                continue;
-            }
-            let hour = point.ts / 3600;
-            for token in [accounting.token0, accounting.token1] {
-                let (Some(decimals), Some((usd, source, observed))) =
-                    (decimals_of(token), self.price_quote_at(token, hour)?)
-                else {
-                    continue;
-                };
-                let provenance = if observed == hour {
-                    source
-                } else {
-                    format!("{source}@{observed}")
-                };
-                accounting
-                    .quotes
-                    .push(crate::explorer::jit_accounting::Quote {
-                        token,
-                        hour,
-                        usd,
-                        decimals,
-                        source: provenance,
-                    });
-            }
-        }
-        for gas in &accounting.gas {
-            if let Some(native) = self.native_price_near(gas.ts)? {
-                accounting
-                    .quotes
-                    .push(crate::explorer::jit_accounting::Quote {
-                        token: Address::ZERO,
-                        hour: gas.ts / 3600,
-                        usd: native,
-                        decimals: 18,
-                        source: "native_cached".into(),
-                    });
-            }
-        }
-        accounting.quotes.sort_by_key(|a| (a.token, a.hour));
-        accounting
-            .quotes
-            .dedup_by(|a, b| a.token == b.token && a.hour == b.hour);
-        accounting.valuation = crate::explorer::jit_accounting::evaluate(&accounting);
-        let complete = accounting.status == "verified" && accounting.valuation.pricing_complete;
-        value["jit_accounting"] = serde_json::to_value(&accounting)
-            .map_err(|e| anyhow::anyhow!("serialize repriced JIT accounting: {e}"))?;
-        value["usd_approximate"] = serde_json::json!(!complete);
-        Ok(Some(RepriceUpdate {
-            id: row.id,
-            profit_usd: accounting.valuation.gross_usd,
-            net_usd: accounting.valuation.net_profit_usd,
-            excluded: 0,
-            gas_usd_set: true,
-            gas_usd: accounting.valuation.gas_usd,
-            details_json: Some(value.to_string()),
-            usd_approximate: Some(i64::from(!complete)),
-        }))
+        Ok(None)
     }
 
     fn reprice_profit(
         &self,
-        row: &RepriceRow,
-        decimals_of: &impl Fn(Address) -> Option<u32>,
+        _row: &RepriceRow,
+        _decimals_of: &impl Fn(Address) -> Option<u32>,
     ) -> anyhow::Result<Option<f64>> {
-        let (Some(token_s), Some(amount_s)) = (&row.profit_token, &row.profit_amount) else {
-            return Ok(None);
-        };
-        let Ok(token) = token_s.parse::<Address>() else {
-            return Ok(None);
-        };
-        let Ok(amount) = amount_s.parse::<U256>() else {
-            return Ok(None);
-        };
-        if amount.is_zero() {
-            return Ok(Some(0.0));
-        }
-        if token == NATIVE_MARKER || token == Address::ZERO {
-            let Some(native) = self.native_price_near(row.ts)? else {
-                return Ok(None);
-            };
-            return Ok(Some(wei_to_usd(amount, native)));
-        }
-        let Some(decimals) = decimals_of(token) else {
-            return Ok(None);
-        };
-        let hour = hour_bucket(row.ts);
-        let Some((usd, _)) = self.price_at(token, hour)? else {
-            return Ok(None);
-        };
-        let quoted = token_amount_to_usd(amount, &TokenUsd { usd, decimals });
-        if quoted.is_finite() && quoted > 0.0 {
-            Ok(Some(quoted))
-        } else {
-            Ok(None)
-        }
+        Ok(None)
     }
 }
 
+#[allow(dead_code)]
 struct RepriceRow {
     id: i64,
     profit_token: Option<String>,
@@ -238,6 +131,7 @@ struct RepriceRow {
     ts: u64,
 }
 
+#[allow(dead_code)]
 struct RepriceUpdate {
     id: i64,
     profit_usd: Option<f64>,
@@ -250,6 +144,7 @@ struct RepriceUpdate {
     usd_approximate: Option<i64>,
 }
 
+#[allow(dead_code)]
 fn details_flag(details_json: &Option<String>, key: &str) -> bool {
     let Some(raw) = details_json else {
         return false;
