@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 //! CSV export aligned with bare `explorer` report columns.
 //!
 //! Header (lockstep with `cli/.../report.rs::csv_lines`):

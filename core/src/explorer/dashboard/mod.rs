@@ -1,5 +1,4 @@
-#![allow(dead_code)]
-//! Forensic explorer dashboard: read-only SQLite → snapshot → HTML/JSON.
+//! Forensic explorer dashboard: read-only SQLite snapshot -> HTML/JSON.
 //!
 //! Never migrates. Adaptive projection so stale schema files still render.
 
@@ -247,16 +246,6 @@ pub struct SyncStateRow {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct JitOpenRow {
-    pub pool: String,
-    pub owner: String,
-    pub tick_lower: i32,
-    pub tick_upper: i32,
-    pub opened_block: u64,
-    pub liquidity: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
 pub struct OracleFeedRow {
     pub feed: String,
     pub answers: i64,
@@ -362,7 +351,6 @@ pub struct DashboardSnapshot {
     pub rejects: RejectPanel,
     pub risk: RiskPanel,
     pub metrics: BacktestMetricsPanel,
-    pub jit_open: Vec<JitOpenRow>,
     pub oracle_feeds: Vec<OracleFeedRow>,
     pub prices: Vec<PriceRow>,
     pub storage: Vec<TableCount>,
@@ -501,7 +489,6 @@ pub fn build(opts: &BuildOptions) -> anyhow::Result<DashboardSnapshot> {
         opts.window.since_ts as i64,
         opts.window.until_ts as i64,
     )?;
-    let jit_open = load_jit_open(&tx)?;
     let oracle_feeds = load_oracle_feeds(&tx)?;
     let prices = load_prices(&tx)?;
     let storage = load_table_counts(&tx, &caps.tables)?;
@@ -567,7 +554,6 @@ pub fn build(opts: &BuildOptions) -> anyhow::Result<DashboardSnapshot> {
         rejects,
         risk,
         metrics,
-        jit_open,
         oracle_feeds,
         prices,
         storage,
@@ -1092,30 +1078,6 @@ fn load_backtest_metrics_panel(
         panel.sessions
     );
     Ok(panel)
-}
-
-fn load_jit_open(conn: &rusqlite::Connection) -> anyhow::Result<Vec<JitOpenRow>> {
-    let mut out = Vec::new();
-    let Ok(mut stmt) = conn.prepare(
-        "SELECT pool, owner, tick_lower, tick_upper, opened_block, liquidity
-         FROM jit_open_positions ORDER BY opened_block DESC LIMIT 200",
-    ) else {
-        return Ok(out);
-    };
-    let rows = stmt.query_map([], |r| {
-        Ok(JitOpenRow {
-            pool: r.get(0)?,
-            owner: r.get(1)?,
-            tick_lower: r.get(2)?,
-            tick_upper: r.get(3)?,
-            opened_block: r.get::<_, i64>(4)? as u64,
-            liquidity: r.get::<_, String>(5)?,
-        })
-    })?;
-    for row in rows {
-        out.push(row?);
-    }
-    Ok(out)
 }
 
 fn load_oracle_feeds(conn: &rusqlite::Connection) -> anyhow::Result<Vec<OracleFeedRow>> {

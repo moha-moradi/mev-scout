@@ -22,12 +22,6 @@ fn report_filter_clause(kind: Option<MevKind>, confidence: Option<Confidence>) -
     if let Some(c) = confidence {
         s.push_str(&format!("AND confidence = '{}' ", c.as_str()));
     }
-    // Only verified skims are announced. Candidate/rejected rows remain in
-    // `mev_ops` for audit but never enter headline counts or totals.
-    s.push_str(
-        "AND (kind != 'skim' OR \
-         json_extract(details_json, '$.values.evidence_tier') = 'verified') ",
-    );
     s
 }
 
@@ -595,9 +589,7 @@ impl ExplorerStore {
     /// Count of ops by kind since a timestamp (quick overview).
     pub fn op_count_since(&self, since_ts: u64) -> anyhow::Result<u64> {
         let n: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM mev_ops WHERE ts >= ?1
-             AND (kind != 'skim' OR
-                  json_extract(details_json, '$.values.evidence_tier') = 'verified')",
+            "SELECT COUNT(*) FROM mev_ops WHERE ts >= ?1",
             [since_ts as i64],
             |r| r.get(0),
         )?;
@@ -800,7 +792,7 @@ mod filter_tests {
         let s = report_filter_clause(Some(MevKind::Liquidation), Some(Confidence::Exact));
         assert!(s.contains("kind = 'liquidation'"));
         assert!(s.contains("confidence = 'exact'"));
-        assert!(s.contains("evidence_tier") && s.contains("'verified'"));
+        assert!(!s.contains("skim"));
     }
 
     #[test]

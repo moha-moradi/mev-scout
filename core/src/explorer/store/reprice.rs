@@ -97,19 +97,6 @@ impl ExplorerStore {
         Ok(updated)
     }
 
-    /// Re-evaluate a settled JIT row from its stored accounting journal and the
-    /// current `prices` table, using the same [`evaluate`] as ingest. A row
-    /// whose accounting is not verified, or whose quotes are now missing, has
-    /// its stale profit cleared instead of keeping an old valid-looking figure.
-    #[allow(dead_code)]
-    fn reprice_jit(
-        &self,
-        _row: &RepriceRow,
-        _decimals_of: &impl Fn(Address) -> Option<u32>,
-    ) -> anyhow::Result<Option<RepriceUpdate>> {
-        Ok(None)
-    }
-
     fn reprice_profit(
         &self,
         _row: &RepriceRow,
@@ -131,7 +118,6 @@ struct RepriceRow {
     ts: u64,
 }
 
-#[allow(dead_code)]
 struct RepriceUpdate {
     id: i64,
     profit_usd: Option<f64>,
@@ -144,7 +130,6 @@ struct RepriceUpdate {
     usd_approximate: Option<i64>,
 }
 
-#[allow(dead_code)]
 fn details_flag(details_json: &Option<String>, key: &str) -> bool {
     let Some(raw) = details_json else {
         return false;

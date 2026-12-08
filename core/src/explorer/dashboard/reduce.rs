@@ -1419,10 +1419,6 @@ pub fn reject_ladder(counts: &HashMap<String, i64>) -> Vec<RejectRow> {
         RejectReason::NoCounterpartyLeg,
         RejectReason::CausalWindowTooWide,
         RejectReason::CausalPriceMoveBelowFloor,
-        RejectReason::SkimPoolNotV2Like,
-        RejectReason::SkimLooksLikeSwap,
-        RejectReason::SkimCounterEvidence,
-        RejectReason::JitPairingUnmatched,
         RejectReason::LiquidationNotReconciled,
     ];
     ALL.iter()
