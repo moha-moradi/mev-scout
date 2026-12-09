@@ -6,7 +6,6 @@
   "fot_arb",
   "rebase_arb",
   "savax_rate_arb",
-  "epoch_transition",
   "gmx_adl_arb",
   "backrun",
   "flash_loan_liq",

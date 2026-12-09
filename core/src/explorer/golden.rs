@@ -133,7 +133,6 @@ fn tx(
         oracle_updates: vec![],
         reserve_updates: vec![],
         rate_cache_updates: vec![],
-        epoch_rewards: vec![],
         gmx_events: vec![],
         ..Default::default()
     }

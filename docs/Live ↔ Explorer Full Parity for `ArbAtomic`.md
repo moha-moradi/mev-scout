@@ -5,7 +5,7 @@
 The explorer classifies realized on-chain MEV and attaches ten sub-tags to every
 `MevKind::ArbAtomic`: `backrun`, `flash_arb`, `long_tail`, `curve_imbalance`,
 `rate_provider_staleness`, `fot_arb`, `rebase_arb`, `savax_rate_arb`,
-`epoch_transition`, `gmx_adl_arb`. The live module detects only two-hop,
+`gmx_adl_arb`. The live module detects only two-hop,
 multi-hop, V3 JIT, and backrun; it has no tag field, no state-sim support for
 Curve/Balancer/LB/Pendle, and an executor that only runs V2/V3 legs inside a
 Balancer flash loan.
@@ -97,7 +97,6 @@ collapse.
 | `fot_arb` | Chain-gated dynamic tax: detectors stop excluding learned-FoT pairs; apply learned bps in route quotes. Static ETH registry is N/A on Avalanche. Tag when a route token has measured/registered bps. | E | E | E | natural | E |
 | `rebase_arb` | Keep current behavior (rebase reserves are applied by Sync before detection); tag from the static registry only. No ex-ante rebase prediction. | exists | add | exists | venue-gated | add |
 | `savax_rate_arb` | New `mev/detectors/savax.rs`, shared hourly rate cache, both mint and redeem, ≥5 bps divergence, notional cap. Emits `MultiHopArb` + `savax_route`. | new | add | new branch | D | add |
-| `epoch_transition` | Block-wide `NotifyReward` facts; ≥2 legs on ≥2 epoch-venue pools; reward token touched. Tag at finalize (same as explorer) plus a post-NotifyReward targeted rescan. | exists + rescan | add | C | venue-gated | add |
 | `gmx_adl_arb` | GMX EventEmitter decode; route touches `gmx_market_tokens`; `signal_tx <= opp.tx_index`. Tag at finalize plus a post-ADL rescan. | exists + rescan | add | C | venue-gated | add |
 
 Tag conditions are not re-implemented: build a synthesized `Vec<SwapFact>` from
@@ -123,9 +122,7 @@ Update every struct-literal constructor (`arb_common.rs:163`, `jit.rs:329`,
 
 - `core/src/data/types.rs`: `impl From<&ExecutedLog> for LogData` (fields match).
 - `core/src/mev/detectors/tagging.rs` (new):
-  - `ArbTagPolicy { blue_chips, wrapped_native, savax, epoch_venue_pools,
-    gmx_market_tokens, gmx_event_emitters, flash_financed }`.
-  - `BlockTagFacts { epoch_reward_tokens, rate_cache_updates, gmx_signal_tx,
+  - `ArbTagPolicy { blue_chips, wrapped_native, savax, gmx_market_tokens, gmx_event_emitters, flash_financed }`.`r`n  - `BlockTagFacts { epoch_reward_tokens, rate_cache_updates, gmx_signal_tx,
     savax_rate_wad }`.
   - `synth_route_swaps`, `stamp_route_tags`.
 - `pipeline/runner.rs`:
@@ -133,10 +130,7 @@ Update every struct-literal constructor (`arb_common.rs:163`, `jit.rs:329`,
     using reusable decoders (`explorer/decode/signals.rs:22,49,148,166`).
   - `finalize_block_opportunities` stamps route tags and backrun; both replay
     and log-only call sites pass facts.
-  - Targeted rescan after `NotifyReward` (epoch venue pools) and GMX ADL
-    (`ScanScope::Dirty` over pools containing GMX tokens), reusing existing
-    per-block dedup.
-  - Mempool path stamps only `flash_arb` + `long_tail` (no logs).
+  - Targeted rescan after GMX ADL (`ScanScope::Dirty` over pools containing GMX tokens), reusing existing per-block dedup.`r`n  - Mempool path stamps only `flash_arb` + `long_tail` (no logs).
 - Detectors set `route_tokens`: two-hop `[token_in, shared, token_out]`;
   multi-hop the exact `walk_token` sequence.
 - `jobs/live.rs::LiveContext::new` builds `ArbTagPolicy` from

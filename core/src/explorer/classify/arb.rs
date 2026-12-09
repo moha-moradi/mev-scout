@@ -765,7 +765,6 @@ fn profit_cause(tags: &[&str]) -> serde_json::Value {
     const MECHANISMS: &[&str] = &[
         "savax_rate_arb",
         "gmx_adl_arb",
-        "epoch_transition",
         "curve_imbalance",
         "rate_provider_staleness",
         "fot_arb",
@@ -1098,8 +1097,6 @@ mod split_tests {
             wrapped_native: WNATIVE,
             savax: None,
             savax_exchange_rate_wad: None,
-            epoch_reward_tokens: &[],
-            epoch_venue_pools: &[],
             gmx_adl_signal: false,
             rate_cache_updates: &[],
         }
@@ -1445,8 +1442,6 @@ mod attribution_tests {
             wrapped_native: WNATIVE,
             savax: None,
             savax_exchange_rate_wad: None,
-            epoch_reward_tokens: &[],
-            epoch_venue_pools: &[],
             gmx_adl_signal: false,
             rate_cache_updates: &[],
         };
@@ -1783,8 +1778,6 @@ mod repay_tests {
             wrapped_native: WNATIVE,
             savax: None,
             savax_exchange_rate_wad: None,
-            epoch_reward_tokens: &[],
-            epoch_venue_pools: &[],
             gmx_adl_signal: false,
             rate_cache_updates: &[],
         };

@@ -84,7 +84,6 @@ struct BlockDetectors {
     backrun: BackrunDetector,
     tag_policy: ArbTagPolicy,
     facts: BlockTagFacts,
-    epoch_pools: std::collections::HashSet<Address>,
     gmx_pools: std::collections::HashSet<Address>,
 }
 
@@ -96,14 +95,7 @@ impl BlockDetectors {
         multihop_limits: (usize, usize, usize, usize),
     ) -> Self {
         let mut jit = JitDetector::new(block_num);
-        jit.seed_pool_tick_cache(pool_manager);
-        let epoch_pools = tag_policy
-            .epoch_venue_pools
-            .iter()
-            .copied()
-            .filter(|p| pool_manager.get(p).is_some())
-            .collect();
-        let gmx_pools = pool_manager
+        jit.seed_pool_tick_cache(pool_manager);        let gmx_pools = pool_manager
             .pool_addresses()
             .into_iter()
             .filter(|addr| {
@@ -132,7 +124,6 @@ impl BlockDetectors {
             backrun: BackrunDetector::new(block_num),
             tag_policy: tag_policy.clone(),
             facts: BlockTagFacts::default(),
-            epoch_pools,
             gmx_pools,
         }
     }
@@ -141,9 +132,8 @@ impl BlockDetectors {
         &self.facts
     }
 
-    /// Re-scan the venue set touched by a NotifyReward / GMX ADL signal.
-    /// Plain arbs created by the signal tx's flows are otherwise invisible
-    /// until the next tx's dirty-set pass.
+    /// Re-scan GMX pools after an ADL signal. Plain arbs created by the signal
+    /// tx's flows are otherwise invisible until the next tx's dirty-set pass.
     #[allow(clippy::too_many_arguments)]
     fn rescan_after_signal(
         &mut self,
@@ -152,25 +142,14 @@ impl BlockDetectors {
         timestamp: u64,
         base_fee_per_gas: u128,
         gas_config: GasConfig,
-        epoch_signal: bool,
         gmx_signal: bool,
         all_opportunities: &mut Vec<MevOpportunity>,
         pending_seeds: Option<&RefCell<Vec<PendingSeed>>>,
     ) {
-        if !epoch_signal && !gmx_signal {
+        if !gmx_signal || self.gmx_pools.is_empty() {
             return;
         }
-        let mut venues = std::collections::HashSet::new();
-        if epoch_signal {
-            venues.extend(self.epoch_pools.iter().copied());
-        }
-        if gmx_signal {
-            venues.extend(self.gmx_pools.iter().copied());
-        }
-        if venues.is_empty() {
-            return;
-        }
-        let scope = ScanScope::Dirty(&venues);
+        let scope = ScanScope::Dirty(&self.gmx_pools);
         let ctx = DetectCtx::new(
             pm,
             tx_index,
@@ -191,7 +170,6 @@ impl BlockDetectors {
         }
         all_opportunities.extend(multi_opps);
     }
-
     fn detect_tx(&mut self, args: DetectTxArgs<'_>) {
         let DetectTxArgs {
             block_num,
@@ -298,10 +276,8 @@ impl BlockDetectors {
 
         pm.learn_taxes_from_tx(&tx.logs);
         pm.update_from_logs(&tx.logs);
-        let epoch_before = self.facts.epoch_reward_tokens.len();
         let gmx_before = self.facts.gmx_signal_tx;
         collect_tx_facts(&tx.logs, tx_index, &self.tag_policy, &mut self.facts);
-        let epoch_signal = self.facts.epoch_reward_tokens.len() > epoch_before;
         let gmx_signal = self.facts.gmx_signal_tx != gmx_before;
 
         let newly_dirty = pm.take_dirty_pools();
@@ -338,7 +314,6 @@ impl BlockDetectors {
             timestamp,
             base_fee_per_gas,
             gas_config,
-            epoch_signal,
             gmx_signal,
             all_opportunities,
             pending_seeds,
@@ -1327,15 +1302,7 @@ impl BacktestRunner {
         let mut two_hop_detector = TwoHopArbDetector::new(block_num);
         let mut multi_hop_detector = MultiHopArbDetector::new(block_num);
         let mut backrun_detector = BackrunDetector::new(block_num);
-        let mut tag_facts = BlockTagFacts::default();
-        let epoch_pools: std::collections::HashSet<Address> = self
-            .tag_policy
-            .epoch_venue_pools
-            .iter()
-            .copied()
-            .filter(|p| self.pool_manager.get(p).is_some())
-            .collect();
-        let gmx_pools: std::collections::HashSet<Address> = self
+        let mut tag_facts = BlockTagFacts::default();        let gmx_pools: std::collections::HashSet<Address> = self
             .pool_manager
             .pool_addresses()
             .into_iter()
@@ -1449,10 +1416,8 @@ impl BacktestRunner {
             // learn taxed tokens, then apply state updates
             self.pool_manager.learn_taxes_from_tx(&logs);
             self.pool_manager.update_from_logs(&logs);
-            let epoch_before = tag_facts.epoch_reward_tokens.len();
             let gmx_before = tag_facts.gmx_signal_tx;
             collect_tx_facts(&logs, i, &self.tag_policy, &mut tag_facts);
-            let epoch_signal = tag_facts.epoch_reward_tokens.len() > epoch_before;
             let gmx_signal = tag_facts.gmx_signal_tx != gmx_before;
             let newly_dirty = self.pool_manager.take_dirty_pools();
 
@@ -1487,45 +1452,35 @@ impl BacktestRunner {
                     .extend(newly_dirty);
             }
 
-            if epoch_signal || gmx_signal {
-                let mut venues = std::collections::HashSet::new();
-                if epoch_signal {
-                    venues.extend(epoch_pools.iter().copied());
-                }
-                if gmx_signal {
-                    venues.extend(gmx_pools.iter().copied());
-                }
-                if !venues.is_empty() {
-                    let scope = ScanScope::Dirty(&venues);
-                    let ctx = DetectCtx::new(
+            if gmx_signal && !gmx_pools.is_empty() {
+                let scope = ScanScope::Dirty(&gmx_pools);
+                let ctx = DetectCtx::new(
+                    &self.pool_manager,
+                    i,
+                    timestamp,
+                    base_fee_per_gas,
+                    self.gas_config,
+                    &scope,
+                );
+                let opps = two_hop_detector.detect(ctx);
+                if self.sim_seeds_enabled {
+                    push_pending_seeds(
+                        &mut self.pending_seeds.borrow_mut(),
                         &self.pool_manager,
-                        i,
-                        timestamp,
-                        base_fee_per_gas,
-                        self.gas_config,
-                        &scope,
+                        &opps,
                     );
-                    let opps = two_hop_detector.detect(ctx);
-                    if self.sim_seeds_enabled {
-                        push_pending_seeds(
-                            &mut self.pending_seeds.borrow_mut(),
-                            &self.pool_manager,
-                            &opps,
-                        );
-                    }
-                    all_opportunities.extend(opps);
-                    let multi_opps = multi_hop_detector.detect(ctx);
-                    if self.sim_seeds_enabled {
-                        push_pending_seeds(
-                            &mut self.pending_seeds.borrow_mut(),
-                            &self.pool_manager,
-                            &multi_opps,
-                        );
-                    }
-                    all_opportunities.extend(multi_opps);
                 }
+                all_opportunities.extend(opps);
+                let multi_opps = multi_hop_detector.detect(ctx);
+                if self.sim_seeds_enabled {
+                    push_pending_seeds(
+                        &mut self.pending_seeds.borrow_mut(),
+                        &self.pool_manager,
+                        &multi_opps,
+                    );
+                }
+                all_opportunities.extend(multi_opps);
             }
-
             if tx_status && tx_gas_used > 0 {
                 record_gas_observation(
                     &self.pool_manager,

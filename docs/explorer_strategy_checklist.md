@@ -12,11 +12,10 @@ rewritten or removed.
 
 Retired with the ArbAtomic + Liquidation narrowing (commit `fd6adbf`):
 `baseline.jit`, `baseline.skim`, `P1.1 interest_accrued`, `P1.5 keeper`,
-`P3.1 lb_bin_jit`, `P3.13 claim_and_sell`, `P3.15 epoch_transition`, and
+`P3.1 lb_bin_jit`, `P3.13 claim_and_sell`, and
 `P3.16 savax_rate_arb` — the explorer no longer classifies these kinds or
 emits these tags (the jit/skim/utility classify passes and their decoders were
-deleted; the P1.1 interest-accrual inference is stubbed; the P3.15/P3.16 tag
-inputs are hardcoded empty in explorer classify). Historic rows remain in old
+deleted; the P1.1 interest-accrual inference is stubbed). Historic rows remain in old
 databases read-only.
 
 | id | label | priority | status | chain | seed_from | seed_to | notes |

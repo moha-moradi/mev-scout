@@ -282,12 +282,6 @@ pub static CHAINLINK_UPKEEP_PERFORMED_TOPIC: LazyLock<B256> =
 pub static CHAINLINK_LOG_TRIGGERED_TOPIC: LazyLock<B256> =
     LazyLock::new(|| keccak256("LogTriggered(uint256,bytes32,bytes32)"));
 
-/// Solidly / Ramses / Pharaoh / Blackhole gauge
-/// `NotifyReward(address from, address reward, uint256 amount)` with
-/// `from`/`reward` indexed (plan P3.15 epoch-transition fingerprint).
-pub static NOTIFY_REWARD_TOPIC: LazyLock<B256> =
-    LazyLock::new(|| keccak256("NotifyReward(address,address,uint256)"));
-
 /// Keccak of GMX V2 `eventName` strings — matched against the indexed
 /// `eventNameHash` topic on EventEmitter logs (plan P3.7). Emitter address
 /// is the primary filter; topic0 layout varies across EventLog/EventLog1/2.

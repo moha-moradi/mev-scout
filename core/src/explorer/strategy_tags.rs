@@ -94,26 +94,6 @@ pub fn arb_strategy_tags(swaps: &[SwapFact], opts: &ArbTagOpts<'_>) -> Vec<&'sta
         }
     }
 
-    // P3.15 — Pharaoh / Blackhole epoch-transition arb: a `NotifyReward` in the
-    // block, both sides of the cycle on epoch venues, and the route touching
-    // the reward token. A single touch (or a timestamp alone) is not enough.
-    if !opts.epoch_reward_tokens.is_empty() && !opts.epoch_venue_pools.is_empty() {
-        let mut epoch_pools: Vec<Address> = swaps
-            .iter()
-            .filter(|s| opts.epoch_venue_pools.contains(&s.pool))
-            .map(|s| s.pool)
-            .collect();
-        let legs = epoch_pools.len();
-        epoch_pools.sort_unstable();
-        epoch_pools.dedup();
-        let touches_reward = swaps.iter().any(|s| {
-            opts.epoch_reward_tokens.contains(&s.token_in)
-                || opts.epoch_reward_tokens.contains(&s.token_out)
-        });
-        if legs >= 2 && epoch_pools.len() >= 2 && touches_reward {
-            tags.push("epoch_transition");
-        }
-    }
 
     // P3.7 — GMX ADL-adjacent arb (co-block EventEmitter signal).
     if opts.gmx_adl_signal {
@@ -166,9 +146,6 @@ pub struct ArbTagOpts<'a> {
     pub savax: Option<Address>,
     /// Benqi `getPooledAvaxByShares(1e18)` at the block (plan P3.16 mode A+B).
     pub savax_exchange_rate_wad: Option<U256>,
-    /// Reward tokens from in-block `NotifyReward` events with a non-zero amount.
-    pub epoch_reward_tokens: &'a [Address],
-    pub epoch_venue_pools: &'a [Address],
     pub gmx_adl_signal: bool,
     /// Same-block Balancer TokenRateCacheUpdated facts (plan P3.2), borrowed
     /// from the block inputs rather than cloned.
@@ -208,8 +185,6 @@ mod tests {
             wrapped_native: WAVAX,
             savax: None,
             savax_exchange_rate_wad: None,
-            epoch_reward_tokens: &[],
-            epoch_venue_pools: &[],
             gmx_adl_signal: false,
             rate_cache_updates: &[],
         }

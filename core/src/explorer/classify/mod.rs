@@ -13,8 +13,8 @@ use crate::explorer::decode;
 use crate::explorer::profit::ProfitTokenPolicy;
 use crate::explorer::strategy_tags::ArbTagOpts;
 use crate::explorer::types::{
-    BuyCollateralFact, Confidence, EpochRewardFact, GmxEventFact, MevEvent, MevKind, OracleUpdateFact,
-    PnlBasis, RateCacheFact, ReserveDataFact, SwapFact, TransferFact, UnmappedLog,
+    BuyCollateralFact, Confidence, GmxEventFact, MevEvent, MevKind, OracleUpdateFact, PnlBasis,
+    RateCacheFact, ReserveDataFact, SwapFact, TransferFact, UnmappedLog,
 };
 
 mod arb;
@@ -83,8 +83,6 @@ pub struct TxInput {
     pub reserve_updates: Vec<ReserveDataFact>,
     /// Balancer TokenRateCacheUpdated facts.
     pub rate_cache_updates: Vec<RateCacheFact>,
-    /// ve(3,3) NotifyReward facts.
-    pub epoch_rewards: Vec<EpochRewardFact>,
     /// GMX V2 EventEmitter ADL/liq facts.
     pub gmx_events: Vec<GmxEventFact>,
 }
@@ -160,14 +158,6 @@ fn classify_block_inner(input: &BlockInput) -> (Vec<MevEvent>, Vec<crate::explor
         .iter()
         .flat_map(|t| t.reserve_updates.iter())
         .collect();
-    let epoch_reward_tokens: Vec<Address> = input
-        .facts
-        .txs
-        .iter()
-        .flat_map(|t| t.epoch_rewards.iter())
-        .filter(|e| !e.amount.is_zero() && !e.emitter.is_zero())
-        .map(|e| e.reward_token)
-        .collect();
     let block_rate_cache: Vec<&RateCacheFact> = input
         .facts
         .txs
@@ -187,8 +177,6 @@ fn classify_block_inner(input: &BlockInput) -> (Vec<MevEvent>, Vec<crate::explor
         wrapped_native: input.ctx.native_wrapped,
         savax: input.ctx.savax,
         savax_exchange_rate_wad: None,
-        epoch_reward_tokens: &epoch_reward_tokens,
-        epoch_venue_pools: &[],
         // Per-tx: the arb pass only tags when an ADL appears in this or a
         // prior tx, never a later one.
         gmx_adl_signal: false,
@@ -324,8 +312,6 @@ mod unresolved_token_tests {
             wrapped_native: WNATIVE,
             savax: None,
             savax_exchange_rate_wad: None,
-            epoch_reward_tokens: &[],
-            epoch_venue_pools: &[],
             gmx_adl_signal: false,
             rate_cache_updates: &[],
         }
@@ -407,7 +393,6 @@ pub struct DecodedTxFacts {
     pub oracle_updates: Vec<OracleUpdateFact>,
     pub reserve_updates: Vec<ReserveDataFact>,
     pub rate_cache_updates: Vec<RateCacheFact>,
-    pub epoch_rewards: Vec<EpochRewardFact>,
     pub gmx_events: Vec<GmxEventFact>,
     /// Logs no decoder claimed. Phase 0 visibility: recorded, never acted on.
     pub unmapped_logs: Vec<UnmappedLog>,
@@ -491,13 +476,6 @@ pub(crate) fn decode_tx_logs_with_aliases(
                         rc.tx_index = tx_index;
                         rc.log_index = log_idx;
                         facts.rate_cache_updates.push(rc);
-                    }
-                }
-                Some(decode::LogFamily::EpochReward) => {
-                    if let Some(mut e) = decode::decode_epoch_reward(log) {
-                        e.tx_index = tx_index;
-                        e.log_index = log_idx;
-                        facts.epoch_rewards.push(e);
                     }
                 }
                 // JIT / LB / keeper / V2-pair families are decoded by the

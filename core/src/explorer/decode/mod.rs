@@ -42,8 +42,7 @@ pub use aggregator::dedup_aggregator_facts;
 pub use flash_loan::{decode_flash_loan, flash_loan_funding_tag, infer_v2_flash_swap};
 pub use liquidation::{decode_buy_collateral, decode_liquidation, remap_liquidation_protocol};
 pub use signals::{
-    decode_epoch_reward, decode_gmx_event, decode_oracle_update, decode_reserve_data,
-    decode_rate_cache_update,
+    decode_gmx_event, decode_oracle_update, decode_rate_cache_update, decode_reserve_data,
 };
 pub use swap::decode_swap;
 pub use transfer::decode_transfer;
@@ -81,7 +80,6 @@ pub(crate) enum LogFamily {
     Reserve,
     RateCache,
     Keeper,
-    EpochReward,
 }
 
 /// Exact-topic0 dispatch table, built once per process. Every arm of the
@@ -103,7 +101,7 @@ fn topic_families() -> &'static HashMap<B256, LogFamily> {
             GELATO_EXEC_SUCCESS_TOPIC, INF_CL_SWAP_TOPIC, LB_BIN_REWARD_UPDATED_TOPIC,
             LB_CLAIM_REWARDS_TOPIC, LB_TRANSFER_BATCH_TOPIC, LFJ_LB_FLASH_LOAN_TOPIC,
             LFJ_LB_FLASH_LOAN_V20_TOPIC, MORPHO_BLUE_FLASH_LOAN_TOPIC, MORPHO_BLUE_LIQUIDATE_TOPIC,
-            NOTIFY_REWARD_TOPIC, SILO_V2_LIQUIDATION_CALL_TOPIC, TRADER_JOE_LB_SWAP_LEGACY_TOPIC,
+            SILO_V2_LIQUIDATION_CALL_TOPIC, TRADER_JOE_LB_SWAP_LEGACY_TOPIC,
             TRANSFER_TOPIC, UNI_V3_FLASH_TOPIC, V2_BURN_TOPIC, V2_MINT_TOPIC, V2_SWAP_TOPIC,
             V2_SYNC_TOPIC, V3_SWAP_TOPIC, V4_SWAP_TOPIC,
         };
@@ -168,7 +166,6 @@ fn topic_families() -> &'static HashMap<B256, LogFamily> {
         table.insert(*GELATO_EXEC_SUCCESS_TOPIC, LogFamily::Keeper);
         table.insert(*CHAINLINK_UPKEEP_PERFORMED_TOPIC, LogFamily::Keeper);
         table.insert(*CHAINLINK_LOG_TRIGGERED_TOPIC, LogFamily::Keeper);
-        table.insert(*NOTIFY_REWARD_TOPIC, LogFamily::EpochReward);
         table
     })
 }

@@ -859,12 +859,10 @@ impl<'a> LiveContext<'a> {
             blue_chips.push(wrapped_native);
         }
         blue_chips.retain(|a| !a.is_zero());
-        let registry = crate::jobs::load_pool_registry(config, &chain_name);
         let tag_policy = crate::mev::detectors::ArbTagPolicy {
             blue_chips,
             wrapped_native,
             savax: validation.chain_config.savax,
-            epoch_venue_pools: registry.epoch_venue.into_iter().collect(),
             gmx_market_tokens: validation
                 .chain_config
                 .gmx_market_tokens

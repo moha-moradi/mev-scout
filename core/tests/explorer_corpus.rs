@@ -1425,13 +1425,12 @@ async fn g05_hunt_dump_avax() -> anyhow::Result<()> {
         eprintln!("  {k}: {v}");
     }
 
-    let scenarios: [(&str, &str); 7] = [
+    let scenarios: [(&str, &str); 6] = [
         ("P0.4 flash_arb", "flash_arb"),
         ("P3.2 rate_provider_staleness", "rate_provider_staleness"),
         ("P3.5 curve_imbalance", "curve_imbalance"),
         ("P3.7 gmx_adl_arb", "gmx_adl_arb"),
         ("P3.12 fot_arb|rebase_arb", "fot_arb"),
-        ("P3.15 epoch_transition", "epoch_transition"),
         ("P3.16 savax_rate_arb", "savax_rate_arb"),
     ];
     eprintln!("=== scenario hits (<=5 examples each) ===");

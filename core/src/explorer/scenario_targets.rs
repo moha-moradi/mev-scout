@@ -225,7 +225,7 @@ mod tests {
         assert_eq!(ids.len(), n, "duplicate strategy scenario ids");
         // 13 rows after the sandwich/frontrun kind, bundler, bad-debt tag, and
         // ArbAtomic+Liquidation narrowing retirements (jit, skim, interest
-        // accrual, keeper, lb_bin_jit, claim_and_sell, epoch_transition,
+        // accrual, keeper, lb_bin_jit, claim_and_sell,
         // savax_rate_arb); a backrun is now a tag on baseline.arb, not a
         // separate baseline row.
         assert!(n >= 13, "expected full baseline+P0–P3 catalogue");

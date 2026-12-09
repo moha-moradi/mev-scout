@@ -15,7 +15,7 @@ use mev_scout_core::dex_type::DexType;
 use mev_scout_core::explorer::store::{ExplorerStore, MevOpRow};
 use mev_scout_core::explorer::MevKind;
 use mev_scout_core::fetch::Fetcher;
-use mev_scout_core::jobs::{init_rpc, load_pool_registry};
+use mev_scout_core::jobs::init_rpc;
 use mev_scout_core::mev::detectors::ArbTagPolicy;
 use mev_scout_core::paper::{LedgerPolicy, SimMode, SimPolicy, SimSeeds};
 use mev_scout_core::pipeline::BacktestRunner;
@@ -432,7 +432,6 @@ async fn live_tag_parity_frozen_avax_window() -> anyhow::Result<()> {
             }
         }
     }
-    let registry = load_pool_registry(&config, &config.chain);
     let chain = &validation.chain_config;
     let wrapped_native = chain.wrapped_native_token.unwrap_or(Address::ZERO);
     let mut blue_chips = chain.profit_stable_tokens.clone().unwrap_or_default();
@@ -443,7 +442,6 @@ async fn live_tag_parity_frozen_avax_window() -> anyhow::Result<()> {
         blue_chips,
         wrapped_native,
         savax: chain.savax,
-        epoch_venue_pools: registry.epoch_venue.into_iter().collect(),
         gmx_market_tokens: chain.gmx_market_tokens.clone().unwrap_or_default(),
         gmx_event_emitters: chain.gmx_event_emitters.clone().unwrap_or_default(),
         flash_financed: config.paper.sim_flash_loan,

@@ -455,16 +455,6 @@ pub struct KeeperFact {
     pub fee_token: Option<Address>,
 }
 
-/// ve(3,3) gauge `NotifyReward` — epoch emission / bribe signal (P3.15).
-#[derive(Debug, Clone)]
-pub struct EpochRewardFact {
-    pub tx_index: u64,
-    pub log_index: u64,
-    pub emitter: Address,
-    pub reward_token: Address,
-    pub amount: U256,
-}
-
 /// GMX V2 EventEmitter ADL / liquidation-adjacent log (P3.7).
 #[derive(Debug, Clone)]
 pub struct GmxEventFact {

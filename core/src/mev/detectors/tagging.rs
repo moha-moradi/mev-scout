@@ -9,7 +9,7 @@ use alloy::primitives::{Address, U256};
 
 use crate::data::ExecutedLog;
 use crate::explorer::classify::is_long_tail_arb;
-use crate::explorer::decode::{decode_epoch_reward, decode_gmx_event, decode_rate_cache_update};
+use crate::explorer::decode::{decode_gmx_event, decode_rate_cache_update};
 use crate::explorer::strategy_tags::{arb_strategy_tags, ArbTagOpts};
 use crate::explorer::types::{Amm, LegSource, RateCacheFact, SwapFact};
 use crate::paper::sim::pools_of_opp;
@@ -23,8 +23,6 @@ pub struct ArbTagPolicy {
     pub blue_chips: Vec<Address>,
     pub wrapped_native: Address,
     pub savax: Option<Address>,
-    /// Pharaoh / Blackhole pools (registry `epoch_venue`).
-    pub epoch_venue_pools: Vec<Address>,
     /// GMX V2 market index/long/short tokens.
     pub gmx_market_tokens: Vec<Address>,
     /// GMX V2 EventEmitter allowlist.
@@ -42,10 +40,6 @@ pub struct ArbTagPolicy {
 }
 
 impl ArbTagPolicy {
-    fn is_epoch_venue(&self, pool: &Address) -> bool {
-        self.epoch_venue_pools.contains(pool)
-    }
-
     fn touches_gmx_market(&self, tokens: &[Address]) -> bool {
         tokens
             .iter()
@@ -54,11 +48,9 @@ impl ArbTagPolicy {
 }
 
 /// Block-wide facts collected from receipt logs, mirroring the explorer's
-/// block context for `epoch_transition`, `gmx_adl_arb`, `rate_provider_staleness`
-/// and `savax_rate_arb`.
+/// block context for `gmx_adl_arb`, `rate_provider_staleness`, and `savax_rate_arb`.
 #[derive(Debug, Clone, Default)]
 pub struct BlockTagFacts {
-    pub epoch_reward_tokens: Vec<Address>,
     pub rate_cache_updates: Vec<RateCacheFact>,
     pub gmx_signal_tx: Option<usize>,
 }
@@ -75,14 +67,6 @@ pub fn collect_tx_facts(
         if let Some(mut update) = decode_rate_cache_update(&log_data) {
             update.tx_index = tx_index as u64;
             facts.rate_cache_updates.push(update);
-        }
-        if let Some(reward) = decode_epoch_reward(&log_data) {
-            if !reward.reward_token.is_zero()
-                && !reward.amount.is_zero()
-                && !facts.epoch_reward_tokens.contains(&reward.reward_token)
-            {
-                facts.epoch_reward_tokens.push(reward.reward_token);
-            }
         }
         if policy.gmx_event_emitters.contains(&log_data.address)
             && decode_gmx_event(&log_data).is_some()
@@ -314,7 +298,6 @@ pub fn stamp_route_tags(
         }
 
         let updates: Vec<&RateCacheFact> = facts.rate_cache_updates.iter().collect();
-        let route_has_epoch_venue = swaps.iter().any(|s| policy.is_epoch_venue(&s.pool));
         let gmx_signal = facts
             .gmx_signal_tx
             .is_some_and(|signal_tx| signal_tx <= opp.tx_index)
@@ -327,8 +310,6 @@ pub fn stamp_route_tags(
             wrapped_native: policy.wrapped_native,
             savax: policy.savax,
             savax_exchange_rate_wad: policy.savax_rate_wad,
-            epoch_reward_tokens: &facts.epoch_reward_tokens,
-            epoch_venue_pools: &policy.epoch_venue_pools,
             gmx_adl_signal: gmx_signal,
             rate_cache_updates: &updates,
         };
@@ -380,16 +361,6 @@ pub fn stamp_route_tags(
         if !evidence.is_empty() {
             details.insert("route_evidence".into(), serde_json::json!(evidence));
         }
-        if !facts.epoch_reward_tokens.is_empty() {
-            details.insert(
-                "epoch_reward_tokens".into(),
-                serde_json::json!(facts
-                    .epoch_reward_tokens
-                    .iter()
-                    .map(|a| format!("{a:#x}"))
-                    .collect::<Vec<_>>()),
-            );
-        }
         if let Some(tx) = facts.gmx_signal_tx {
             details.insert("gmx_signal_tx".into(), serde_json::json!(tx));
         }
@@ -401,9 +372,6 @@ pub fn stamp_route_tags(
         }
         if let Some(rate) = policy.savax_rate_wad {
             details.insert("savax_rate_wad".into(), serde_json::json!(rate.to_string()));
-        }
-        if route_has_epoch_venue {
-            details.insert("epoch_venue_route".into(), serde_json::json!(true));
         }
         if fot_bps > 0 {
             details.insert("fot_tax_bps".into(), serde_json::json!(fot_bps));
@@ -581,22 +549,17 @@ mod tests {
             Some(300)
         );
     }
-
     #[test]
-    fn epoch_and_gmx_block_facts_stamp_cause_tags() {
+    fn gmx_block_facts_stamp_cause_tags() {
         let pm = manager();
         let mut policy = policy();
-        policy.epoch_venue_pools = vec![POOL_A, POOL_B];
         policy.gmx_market_tokens = vec![WAVAX];
         let facts = BlockTagFacts {
-            epoch_reward_tokens: vec![USDC],
             gmx_signal_tx: Some(0),
             ..Default::default()
         };
-        // USDC -> TOKA -> WAVAX touches the reward token and both epoch venues.
         let mut opp = route(&pm, vec![USDC, TOKA, WAVAX]);
         stamp_route_tags(&mut opp, &policy, &facts, &pm);
-        assert!(opp.has_tag(tags::EPOCH_TRANSITION));
         assert!(opp.has_tag(tags::GMX_ADL_ARB));
     }
 
@@ -766,10 +729,8 @@ mod tests {
 
         let pm = manager();
         let mut policy = policy();
-        policy.epoch_venue_pools = vec![POOL_A, POOL_B];
         policy.gmx_market_tokens = vec![WAVAX];
         let facts = BlockTagFacts {
-            epoch_reward_tokens: vec![USDC],
             gmx_signal_tx: Some(0),
             ..Default::default()
         };
@@ -784,8 +745,6 @@ mod tests {
                 wrapped_native: policy.wrapped_native,
                 savax: policy.savax,
                 savax_exchange_rate_wad: policy.savax_rate_wad,
-                epoch_reward_tokens: &facts.epoch_reward_tokens,
-                epoch_venue_pools: &policy.epoch_venue_pools,
                 gmx_adl_signal: true,
                 rate_cache_updates: &updates,
             },

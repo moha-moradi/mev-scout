@@ -21,7 +21,6 @@ pub const REBASE_ARB: &str = "rebase_arb";
 /// entry exists, but no core atomic-arb detector emits it yet (plan §8.2).
 pub const ORACLE_AMM: &str = "oracle_amm";
 pub const SAVAX_RATE_ARB: &str = "savax_rate_arb";
-pub const EPOCH_TRANSITION: &str = "epoch_transition";
 pub const GMX_ADL_ARB: &str = "gmx_adl_arb";
 /// A-07/A-08/A-09: a row kept for forensic evidence but excluded from core
 /// sim/exec/ranking. The mechanism tag stays — this is a disposition, not a
@@ -143,7 +142,6 @@ pub const TAG_AXIS_REGISTRY: &[(&str, TagAxis)] = &[
     (REBASE_ARB, TagAxis::Mechanism),
     (ORACLE_AMM, TagAxis::Mechanism),
     (SAVAX_RATE_ARB, TagAxis::Mechanism),
-    (EPOCH_TRANSITION, TagAxis::Mechanism),
     (GMX_ADL_ARB, TagAxis::Mechanism),
     (OUT_OF_CORE, TagAxis::Scope),
     (FUNDING_BALANCER_V2, TagAxis::Funding),
@@ -184,7 +182,6 @@ pub const LIVE_ARB_TAGS: &[&str] = &[
     REBASE_ARB,
     ORACLE_AMM,
     SAVAX_RATE_ARB,
-    EPOCH_TRANSITION,
     GMX_ADL_ARB,
     OUT_OF_CORE,
     FUNDING_BALANCER_V2,

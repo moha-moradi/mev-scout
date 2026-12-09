@@ -2979,8 +2979,7 @@ RPC. The classifier emits eight kinds:
 
 Atomic-arb tags (`details.tags`): `flash_arb`, `long_tail`, `forwarded_profit`,
 `backrun`, `claim_and_sell` + `airdrop`, `curve_imbalance`,
-`rate_provider_staleness`, `fot_arb`, `rebase_arb`, `savax_rate_arb`,
-`epoch_transition`, `gmx_adl_arb`. JIT tags: `lb_bin_jit` (LB only).
+`rate_provider_staleness`, `fot_arb`, `rebase_arb`, `savax_rate_arb`,`r`n`gmx_adl_arb`. JIT tags: `lb_bin_jit` (LB only).
 Liquidation tags: `flash_loan_liq`, `buycollateral`. Utility families map to
 the stored `subkind` (`keeper` / `claim_and_sell`).
 
@@ -7037,7 +7036,7 @@ That separation is the foundation for a reliable MEV research/backtesting system
 The live detectors stamp the same `ArbAtomic` sub-tags the explorer classifier
 emits (`core/src/types/tags.rs`): `backrun`, `flash_arb`, `long_tail`,
 `curve_imbalance`, `rate_provider_staleness`, `fot_arb`, `rebase_arb`,
-`savax_rate_arb`, `epoch_transition`, `gmx_adl_arb`, plus the namespaced funding
+`savax_rate_arb`, `gmx_adl_arb`, plus the namespaced funding
 tag (`funding:balancer_v2_vault` / `funding:aave_v3` / `funding:univ3_flash` /
 `funding:lfj_lb_flash` / `funding:v2_flash_swap`) emitted by both the decoder
 (`flash_loan_funding_tag`) and live tagging. Tag conditions are not

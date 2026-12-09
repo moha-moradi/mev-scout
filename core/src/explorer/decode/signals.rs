@@ -1,16 +1,14 @@
-//! Oracle, reserve, epoch, and GMX signal decoders.
-use crate::utils::topic_address;
+//! Oracle, reserve, rate-cache, and GMX signal decoders.
 use alloy::primitives::{B256, U256};
 
 use crate::chain::events::{
     AAVE_V3_RESERVE_DATA_UPDATED_TOPIC, BALANCER_TOKEN_RATE_CACHE_UPDATED_TOPIC,
     CHAINLINK_ANSWER_UPDATED_TOPIC, GMX_ADL_STATE_UPDATED_HASH, GMX_LIQUIDATE_POSITION_HASH,
-    GMX_POSITION_IMPACT_POOL_DISTRIBUTED_HASH, NOTIFY_REWARD_TOPIC,
+    GMX_POSITION_IMPACT_POOL_DISTRIBUTED_HASH,
 };
 use crate::data::LogData;
-use crate::explorer::types::{
-    EpochRewardFact, GmxEventFact, OracleUpdateFact, RateCacheFact, ReserveDataFact,
-};
+use crate::explorer::types::{GmxEventFact, OracleUpdateFact, RateCacheFact, ReserveDataFact};
+use crate::utils::topic_address;
 
 /// Decode Chainlink AggregatorV3 `AnswerUpdated` (plan P1.4 / mode A/B).
 ///
@@ -77,24 +75,6 @@ pub fn decode_reserve_data(log: &LogData) -> Option<ReserveDataFact> {
         reserve: topic_address(log.topics[1]),
         // data: liquidityRate, stableBorrowRate, variableBorrowRate, …
         variable_borrow_rate: U256::from_be_slice(&log.data[64..96]),
-    })
-}
-
-/// Decode Solidly/Pharaoh/Blackhole `NotifyReward` (plan P3.15 /).
-///
-/// Mode A epoch fingerprint: gauge emission/bribe notification co-occurring
-/// with realized arbs on venue pools.
-pub fn decode_epoch_reward(log: &LogData) -> Option<EpochRewardFact> {
-    let topic0 = *log.topics.first()?;
-    if topic0 != *NOTIFY_REWARD_TOPIC || log.topics.len() < 3 || log.data.len() < 32 {
-        return None;
-    }
-    Some(EpochRewardFact {
-        tx_index: 0,
-        log_index: 0,
-        emitter: log.address,
-        reward_token: topic_address(log.topics[2]),
-        amount: U256::from_be_slice(&log.data[0..32]),
     })
 }
 

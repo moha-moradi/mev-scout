@@ -1,4 +1,4 @@
-﻿# MEV Explorer Narrowing Refactor — State & Remaining Work
+# MEV Explorer Narrowing Refactor — State & Remaining Work
 
 Branch: `main` (HEAD after cleanup commit `a1b20e1`), working tree may contain doc/cleanup edits.
 Goal: narrow the realized-MEV explorer to `ArbAtomic` + `Liquidation` only
@@ -62,14 +62,11 @@ as failing due stale cache/seed data. On the current workspace it passes.
 Do **not** change classifier logic to force this test; if it fails again, treat
 as seed/cache-ground-truth drift first and verify with data.
 
-### Epoch-reward / GMX-ADL tag path (decision: intentionally kept for now)
-`EpochRewardFact` / `decode_epoch_reward` / `epoch_reward_tokens` and GMX ADL
-signal plumbing are still used by arb strategy tagging (`strategy_tags`,
-`classify/arb.rs`, `classify/mod.rs`, `decode/signals.rs`, `types.rs`).
-Removing them is behavior-changing (drops `epoch_transition`/related tag evidence),
-not dead-code cleanup. Keep for now unless product scope explicitly says to remove
-reward-tag evidence too; if removed later, do it in a dedicated behavior-change pass
-with tests updated.
+### Epoch-reward tag path (removed) / GMX-ADL kept
+Epoch-reward (NotifyReward / EpochRewardFact / epoch_*) tagging plumbing was
+removed as out-of-scope for the narrowed explorer (behavior-changing, done in a
+dedicated pass with tests updated). GMX ADL signal plumbing remains and is
+intentionally kept.
 
 ### Schema read-compat (intentional)
 `core/src/explorer/store/schema.rs` still contains legacy JIT tables/migrations and

@@ -896,7 +896,7 @@ fn dispatched_topics_are_unique_and_classified() {
         COMPOUND_V3_BUY_COLLATERAL_TOPIC, EULER_V2_LIQUIDATE_TOPIC, GELATO_EXEC_SUCCESS_TOPIC,
         INF_CL_SWAP_TOPIC, LB_BIN_REWARD_UPDATED_TOPIC, LB_CLAIM_REWARDS_TOPIC,
         LB_TRANSFER_BATCH_TOPIC, LFJ_LB_FLASH_LOAN_TOPIC, LFJ_LB_FLASH_LOAN_V20_TOPIC,
-        MORPHO_BLUE_FLASH_LOAN_TOPIC, MORPHO_BLUE_LIQUIDATE_TOPIC, NOTIFY_REWARD_TOPIC,
+        MORPHO_BLUE_FLASH_LOAN_TOPIC, MORPHO_BLUE_LIQUIDATE_TOPIC,
         SILO_V2_LIQUIDATION_CALL_TOPIC, UNI_V3_FLASH_TOPIC, V2_BURN_TOPIC, V2_MINT_TOPIC,
         V2_SYNC_TOPIC, V4_SWAP_TOPIC,
     };
@@ -961,7 +961,6 @@ fn dispatched_topics_are_unique_and_classified() {
         (*GELATO_EXEC_SUCCESS_TOPIC, LogFamily::Keeper),
         (*CHAINLINK_UPKEEP_PERFORMED_TOPIC, LogFamily::Keeper),
         (*CHAINLINK_LOG_TRIGGERED_TOPIC, LogFamily::Keeper),
-        (*NOTIFY_REWARD_TOPIC, LogFamily::EpochReward),
     ];
     let mut seen = HashSet::new();
     for (topic, expected) in topics {
@@ -972,5 +971,5 @@ fn dispatched_topics_are_unique_and_classified() {
             "topic0 {topic} misclassified"
         );
     }
-    assert_eq!(seen.len(), 51);
+    assert_eq!(seen.len(), 50);
 }

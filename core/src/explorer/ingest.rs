@@ -493,7 +493,6 @@ fn decode_successful_txs(
             oracle_updates: facts.oracle_updates,
             reserve_updates: facts.reserve_updates,
             rate_cache_updates: facts.rate_cache_updates,
-            epoch_rewards: facts.epoch_rewards,
             gmx_events: facts.gmx_events,
         });
     }
