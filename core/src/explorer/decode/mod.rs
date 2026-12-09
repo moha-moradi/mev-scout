@@ -8,13 +8,10 @@
 //!   Fluid, Metric
 //! - liquidation registry: Aave V3 `LiquidationCall` (+ Spark address alias),
 //!   Compound V3 `Absorb`/`BuyCollateral`, Compound V2 `LiquidateBorrow`,
-//!   Morpho Blue / Silo V2 / Euler V2 liquidations ( / /)
+//!   Morpho Blue / Silo V2 / Euler V2 liquidations
 //! - flash-loan events: Aave V2/V3, Balancer V2, Uniswap V3 `Flash`,
 //!   Morpho Blue, LFJ/Trader Joe LB 2.0 and 2.1/2.2
 //! - oracle / reserve / rate-cache facts and GMX ADL signals (strategy tags)
-//!
-//! The narrowed scope removed the legacy `jit` / `actions` decoders (V3
-//! `Mint`/`Burn`, LB bins, LP-action facts); no classify pass consumes them.
 //!
 //! Swap token direction is resolved by pairing each swap log with the ERC-20
 //! Transfer legs that move tokens into/out of the pool in the same tx
