@@ -91,6 +91,32 @@ output = "table"
 # exec_key = ""              # Anvil signer / searcher; or env MEV_SCOUT_EXEC_KEY
 # anvil_bin = "anvil"
 # anvil_url = ""             # loopback only; empty spawns anvil
+# Same-block auction model (bid derived from profit). Default "off" keeps the
+# legacy always-win ledger; "probabilistic" loses `1 - bid_share` of races.
+# competition = "off"        # off | probabilistic | always_win
+# bid_share = 0.0            # fraction of gross profit paid to the builder (0.0..=1.0)
+# bid_min_profit_wei = "0"   # keep at least this net profit after the bid
+# bid_seed = 0               # deterministic draw seed for "probabilistic"
+# Capital posture. "self_fund" (default) seeds the wallet from
+# starting_gas_wei; "zero_balance" starts empty and forces flash loans.
+# "production" is real-money and rejected at boot in paper mode.
+# capital = "self_fund"      # self_fund | zero_balance
+# Kill switch: while this file exists the loop runs observe-only — it keeps
+# detecting and reporting but never writes to the virtual ledger.
+# kill_switch_file = ""      # e.g. "./cache/PAPER_STOP"
+#
+# Per-failure-class policy. Actions: observe | event | quarantine | exit.
+# Omitted keys keep these lenient defaults; only ledger invariants and an
+# over-deep reorg exit by default.
+# [paper.failure_policy]
+# rpc_gap = "observe"
+# fetch_failed = "event"
+# backtest_failed = "event"
+# pool_state_desync = "quarantine"
+# ledger_invariant = "exit"
+# reorg_too_deep = "exit"
+# kill_switch = "observe"
+# max_consecutive_failures = 5
 
 # ── Per-chain public RPC overrides ─────────────────────────────────
 # Switching chains in this file just works — every chain gets its

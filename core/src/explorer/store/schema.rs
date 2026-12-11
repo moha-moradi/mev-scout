@@ -44,6 +44,7 @@ const MIGRATIONS: &[fn(&Connection) -> anyhow::Result<()>] = &[
     migrate_v17_live_tags,
     migrate_v18_opportunity_contract,
     migrate_v19_backtest_metrics,
+    migrate_v20_paper_ops,
 ];
 
 /// Current schema head (`PRAGMA user_version` after a full migrate).
@@ -56,7 +57,9 @@ fn configure_connection(conn: &Connection) -> anyhow::Result<()> {
     // `:memory:` stays `journal_mode=memory` (SQLite will not put WAL on a
     // memory database) but still accepts `synchronous` and `busy_timeout`,
     // so tests and file opens share one pragma setup.
-    conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
+    conn.execute_batch(
+        "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=OFF;",
+    )?;
     conn.pragma_update(None, "busy_timeout", BUSY_TIMEOUT_MS)?;
     // `foreign_keys` stays OFF. There is no FOREIGN KEY clause in the schema,
     // and enabling the pragma later has to be its own migration with a
@@ -543,6 +546,35 @@ fn migrate_v19_backtest_metrics(conn: &Connection) -> anyhow::Result<()> {
     ] {
         ExplorerStore::ensure_column(conn, "paper_sessions", column, ty)?;
     }
+    Ok(())
+}
+
+/// V20: paper operations module — order ledger + ops columns.
+///
+/// `paper_orders` may already be created by `ensure_paper_tables` (which runs
+/// on every open); creating it here too is a no-op. The columns are guarded by
+/// `ensure_column`, so a file whose `paper_*` tables were never created (a
+/// legacy V1 file) still migrates cleanly.
+fn migrate_v20_paper_ops(conn: &Connection) -> anyhow::Result<()> {
+    if table_exists(conn, "paper_sessions")? {
+        for (column, ty) in [
+            ("phase", "TEXT"),
+            ("capital", "TEXT"),
+            ("sizing_summary", "TEXT"),
+        ] {
+            ExplorerStore::ensure_column(conn, "paper_sessions", column, ty)?;
+        }
+    }
+    if table_exists(conn, "paper_fills")? {
+        for (column, ty) in [
+            ("bid_wei", "TEXT NOT NULL DEFAULT '0'"),
+            ("order_id", "TEXT"),
+            ("sizing", "TEXT"),
+        ] {
+            ExplorerStore::ensure_column(conn, "paper_fills", column, ty)?;
+        }
+    }
+    conn.execute_batch(crate::paper::store::PAPER_ORDERS_DDL)?;
     Ok(())
 }
 
@@ -1341,6 +1373,74 @@ mod tests {
         assert!(legacy[0].funding_source.is_none());
         assert!(legacy[0].risk_flags.is_empty());
         // Reopening is a no-op, not a second ALTER.
+        let store2 = ExplorerStore::open(&path).unwrap();
+        assert_eq!(store2.user_version().unwrap(), SCHEMA_HEAD);
+        drop(store);
+        drop(store2);
+        remove_db(&path);
+    }
+
+    #[test]
+    fn v20_adds_paper_ops_table_and_session_fill_columns() {
+        let path = legacy_db_path("v20-paper-ops");
+        remove_db(&path);
+        {
+            let store = ExplorerStore::open(&path).unwrap();
+            // Simulate a V19 file: no order ledger and none of the ops columns.
+            store
+                .connection()
+                .execute_batch(
+                    "DROP TABLE IF EXISTS paper_orders;
+                     ALTER TABLE paper_sessions DROP COLUMN phase;
+                     ALTER TABLE paper_sessions DROP COLUMN capital;
+                     ALTER TABLE paper_sessions DROP COLUMN sizing_summary;
+                     ALTER TABLE paper_fills DROP COLUMN bid_wei;
+                     ALTER TABLE paper_fills DROP COLUMN order_id;
+                     ALTER TABLE paper_fills DROP COLUMN sizing;
+                     PRAGMA user_version = 19;",
+                )
+                .unwrap();
+        }
+
+        let store = ExplorerStore::open(&path).unwrap();
+        assert_eq!(store.user_version().unwrap(), SCHEMA_HEAD);
+        assert!(
+            super::table_exists(store.connection(), "paper_orders").unwrap(),
+            "paper_orders table missing after V20"
+        );
+        let mut sessions_stmt = store
+            .connection()
+            .prepare("PRAGMA table_info(paper_sessions)")
+            .unwrap();
+        let session_cols: Vec<String> = sessions_stmt
+            .query_map([], |r| r.get::<_, String>(1))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        for col in ["phase", "capital", "sizing_summary"] {
+            assert!(
+                session_cols.iter().any(|c| c == col),
+                "missing paper_sessions.{col}"
+            );
+        }
+        drop(sessions_stmt);
+        let mut fills_stmt = store
+            .connection()
+            .prepare("PRAGMA table_info(paper_fills)")
+            .unwrap();
+        let fill_cols: Vec<String> = fills_stmt
+            .query_map([], |r| r.get::<_, String>(1))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        for col in ["bid_wei", "order_id", "sizing"] {
+            assert!(
+                fill_cols.iter().any(|c| c == col),
+                "missing paper_fills.{col}"
+            );
+        }
+        drop(fills_stmt);
+        // Reopening is idempotent: no second ALTER, version stays at head.
         let store2 = ExplorerStore::open(&path).unwrap();
         assert_eq!(store2.user_version().unwrap(), SCHEMA_HEAD);
         drop(store);

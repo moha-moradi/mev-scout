@@ -132,6 +132,9 @@ pub struct OpRecord {
     pub profit_amount: Option<String>,
     pub profit_usd: Option<f64>,
     pub gas_cost_usd: Option<f64>,
+    /// Validator/priority-fee portion of `gas_cost_usd`, derived from the tx row.
+    /// `None` when the tx is absent or the gas decomposition is unavailable.
+    pub priority_fee_usd: Option<f64>,
     pub flashloan_fee_usd: Option<f64>,
     pub volume_usd: Option<f64>,
     pub net_profit_usd: Option<f64>,
@@ -736,6 +739,7 @@ fn load_ops_window(
             profit_amount: opt_str(i_pa)?,
             profit_usd: opt_f64(i_pusd)?,
             gas_cost_usd: opt_f64(i_gas)?,
+            priority_fee_usd: None,
             flashloan_fee_usd: opt_f64(i_flash)?,
             volume_usd: opt_f64(i_vol)?,
             net_profit_usd: opt_f64(i_net)?,
@@ -768,7 +772,69 @@ fn load_ops_window(
             "liquidity_add" | "liquidity_remove" | "reward_claim"
         )
     });
+    annotate_priority_fees(conn, caps, since, until, &mut out)?;
     Ok(out)
+}
+
+/// Split recorded gas into its validator/priority-fee share using the `txs`
+/// row for each op's transaction. The split is a ratio of two gas prices, so
+/// it needs no additional native-asset quote and never changes total gas:
+/// `priority_fee_usd = gas_cost_usd * priority_gwei / effective_gas_price_gwei`.
+///
+/// Avalanche C-Chain has no PBS/MEV-Boost, so this is a validator tip, not a
+/// builder payment. Missing `txs` rows (legacy DBs) leave the field `None`.
+fn annotate_priority_fees(
+    conn: &rusqlite::Connection,
+    caps: &StoreCaps,
+    since: i64,
+    until: i64,
+    ops: &mut [OpRecord],
+) -> anyhow::Result<()> {
+    if ops.is_empty() || !caps.tables.iter().any(|t| t == "txs") {
+        return Ok(());
+    }
+    let cols = caps::column_names(conn, "txs")?;
+    if !(cols.contains("priority_fee_gwei") && cols.contains("effective_gas_price_gwei")) {
+        return Ok(());
+    }
+    let mut stmt = conn.prepare(
+        "SELECT o.tx_hash, t.priority_fee_gwei, t.effective_gas_price_gwei
+           FROM mev_ops o
+           JOIN txs t ON t.hash = o.tx_hash
+          WHERE o.ts >= ?1 AND o.ts <= ?2
+            AND t.effective_gas_price_gwei > 0
+            AND t.priority_fee_gwei IS NOT NULL",
+    )?;
+    let rows = stmt.query_map(rusqlite::params![since, until], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, f64>(1)?,
+            r.get::<_, f64>(2)?,
+        ))
+    })?;
+    let mut fees: HashMap<String, (f64, f64)> = HashMap::new();
+    for row in rows {
+        let (hash, priority, effective) = row?;
+        if priority.is_finite() && effective.is_finite() && effective > 0.0 {
+            fees.insert(hash, (priority, effective));
+        }
+    }
+    if fees.is_empty() {
+        return Ok(());
+    }
+    for op in ops.iter_mut() {
+        let Some(&(priority, effective)) = fees.get(&op.tx_hash) else {
+            continue;
+        };
+        let Some(gas) = op.gas_cost_usd.filter(|g| g.is_finite() && *g >= 0.0) else {
+            continue;
+        };
+        let tip = (gas * (priority / effective)).clamp(0.0, gas);
+        if tip.is_finite() {
+            op.priority_fee_usd = Some(tip);
+        }
+    }
+    Ok(())
 }
 
 fn load_block_rows(

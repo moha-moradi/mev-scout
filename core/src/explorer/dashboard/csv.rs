@@ -69,20 +69,24 @@ pub fn render_csv(snap: &DashboardSnapshot) -> String {
                 a.ops.to_string(),
                 String::new(),
                 usd(a.gross_usd),
-                String::new(),
-                String::new(),
+                usd(a.gas_usd),
+                usd(a.flash_fee_usd),
                 usd(a.net_usd),
             ],
         ));
     }
 
     // Senders: collapse actors by eoa (same shape as report top_senders).
-    let mut senders: BTreeMap<String, (i64, f64, f64)> = BTreeMap::new();
+    let mut senders: BTreeMap<String, (i64, f64, f64, f64, f64)> = BTreeMap::new();
     for a in &snap.panels.actors {
-        let e = senders.entry(a.eoa.clone()).or_insert((0, 0.0, 0.0));
+        let e = senders
+            .entry(a.eoa.clone())
+            .or_insert((0, 0.0, 0.0, 0.0, 0.0));
         e.0 += a.ops;
         e.1 += a.gross_usd;
         e.2 += a.net_usd;
+        e.3 += a.gas_usd;
+        e.4 += a.flash_fee_usd;
     }
     let mut sender_rows: Vec<_> = senders.into_iter().collect();
     sender_rows.sort_by(|a, b| {
@@ -91,7 +95,7 @@ pub fn render_csv(snap: &DashboardSnapshot) -> String {
             .then(b.1 .1.total_cmp(&a.1 .1))
             .then(a.0.cmp(&b.0))
     });
-    for (eoa, (ops, gross, net)) in sender_rows.into_iter().take(100) {
+    for (eoa, (ops, gross, net, gas, flash)) in sender_rows.into_iter().take(100) {
         lines.push(csv_row(
             w,
             "top_senders",
@@ -100,8 +104,8 @@ pub fn render_csv(snap: &DashboardSnapshot) -> String {
                 ops.to_string(),
                 String::new(),
                 usd(gross),
-                String::new(),
-                String::new(),
+                usd(gas),
+                usd(flash),
                 usd(net),
             ],
         ));
@@ -116,7 +120,7 @@ pub fn render_csv(snap: &DashboardSnapshot) -> String {
                 p.ops.to_string(),
                 String::new(),
                 usd(p.gross_usd),
-                String::new(),
+                usd(p.gas_usd),
                 String::new(),
                 usd(p.net_usd),
             ],
@@ -140,7 +144,7 @@ pub fn render_csv(snap: &DashboardSnapshot) -> String {
                 usd(op.volume_usd.unwrap_or(0.0)),
                 usd(op.profit_usd.unwrap_or(0.0)),
                 usd(op.gas_cost_usd.unwrap_or(0.0)),
-                String::new(),
+                usd(op.flashloan_fee_usd.unwrap_or(0.0)),
                 usd(op.net_profit_usd.unwrap_or(0.0)),
             ],
         ));
@@ -276,6 +280,9 @@ fn by_kind_rollup(snap: &DashboardSnapshot) -> Vec<(String, Agg)> {
         if let Some(v) = ev.gas_cost_usd {
             e.gas += v;
         }
+        if let Some(v) = ev.flashloan_fee_usd {
+            e.flash += v;
+        }
     }
     let mut rows: Vec<_> = map.into_iter().filter(|(_, a)| a.ops > 0).collect();
     rows.sort_by(|a, b| b.1.gross.total_cmp(&a.1.gross).then(a.0.cmp(&b.0)));
@@ -296,6 +303,9 @@ fn daily_rollup(snap: &DashboardSnapshot) -> Vec<(String, Agg)> {
         }
         if let Some(v) = ev.gas_cost_usd {
             e.gas += v;
+        }
+        if let Some(v) = ev.flashloan_fee_usd {
+            e.flash += v;
         }
         if !ev.excluded_from_net {
             if let Some(v) = ev.net_profit_usd {

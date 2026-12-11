@@ -573,6 +573,7 @@ impl ExplorerStore {
                     .and_then(|v| serde_json::from_str(v).ok())
                     .unwrap_or_default(),
                 optimal_amount: parse_col("optimal_amount", optimal_amount.as_deref())?,
+                sizing_evidence: None,
                 revert_gas_cost_wei: parse_col(
                     "revert_gas_cost_wei",
                     revert_gas_cost_wei.as_deref(),

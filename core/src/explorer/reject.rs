@@ -77,9 +77,62 @@ pub enum RejectReason {
     CausalAnchorMissing,
     /// Liquidation event stands, but seized collateral is not covered by transfers.
     LiquidationNotReconciled,
+    /// Paper ops: `paper.kill_switch_file` exists, so the pass is observe-only.
+    KillSwitch,
+    /// Paper ops: per-block fill budget already spent.
+    BudgetExhausted,
+    /// Paper ops: session is in observe-only mode by policy.
+    ObserveOnly,
+    /// Paper ops: the incremental ledger already settled this order id.
+    AlreadySettled,
+    /// Paper ops: the head range still has an unprocessed gap.
+    GapPending,
+    /// Paper ops: a reorg deeper than the safety window was observed.
+    ReorgTooDeep,
 }
 
 impl RejectReason {
+    /// Every variant, for exhaustiveness tests (e.g. label uniqueness and the
+    /// `FillSkipReason` mapping). Kept hand-written because the enum predates
+    /// `strum` and has no derive macro.
+    pub const ALL: [RejectReason; 35] = [
+        Self::NoPool,
+        Self::NoPath,
+        Self::QuoteNonpositive,
+        Self::BelowMinProfit,
+        Self::GasDominates,
+        Self::MaxCandidates,
+        Self::StateStale,
+        Self::QuoteExpired,
+        Self::QuoteDrift,
+        Self::FundingUnavailable,
+        Self::RepayFailed,
+        Self::AllowanceMissing,
+        Self::BalanceInsufficient,
+        Self::NonceConflict,
+        Self::SimFailed,
+        Self::RiskFlagBlocked,
+        Self::UnresolvedCycle,
+        Self::MixedFlowOwner,
+        Self::NetZeroSearcher,
+        Self::MaterialDeficit,
+        Self::OpenInventory,
+        Self::BuilderTip,
+        Self::Other,
+        Self::CycleNotClosed,
+        Self::NoCounterpartyLeg,
+        Self::CausalWindowTooWide,
+        Self::CausalPriceMoveBelowFloor,
+        Self::CausalAnchorMissing,
+        Self::LiquidationNotReconciled,
+        Self::KillSwitch,
+        Self::BudgetExhausted,
+        Self::ObserveOnly,
+        Self::AlreadySettled,
+        Self::GapPending,
+        Self::ReorgTooDeep,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             RejectReason::NoPool => "no_pool",
@@ -111,6 +164,12 @@ impl RejectReason {
             RejectReason::CausalPriceMoveBelowFloor => "causal_price_move_below_floor",
             RejectReason::CausalAnchorMissing => "causal_anchor_missing",
             RejectReason::LiquidationNotReconciled => "liquidation_not_reconciled",
+            RejectReason::KillSwitch => "kill_switch",
+            RejectReason::BudgetExhausted => "budget_exhausted",
+            RejectReason::ObserveOnly => "observe_only",
+            RejectReason::AlreadySettled => "already_settled",
+            RejectReason::GapPending => "gap_pending",
+            RejectReason::ReorgTooDeep => "reorg_too_deep",
         }
     }
 
@@ -136,6 +195,26 @@ impl RejectReason {
                 | Self::NonceConflict
                 | Self::SimFailed
                 | Self::RiskFlagBlocked
+        )
+    }
+
+    /// Reasons whose frame may become actionable on a later head. Everything
+    /// else (missing pool/path, non-positive quote, blocked risk flag, …) is a
+    /// hard drop. The paper `Decision` uses this to keep one mapping.
+    pub const fn is_observe(self) -> bool {
+        matches!(
+            self,
+            Self::StateStale
+                | Self::QuoteExpired
+                | Self::QuoteDrift
+                | Self::FundingUnavailable
+                | Self::NonceConflict
+                | Self::SimFailed
+                | Self::KillSwitch
+                | Self::BudgetExhausted
+                | Self::ObserveOnly
+                | Self::AlreadySettled
+                | Self::GapPending
         )
     }
 }
@@ -257,6 +336,19 @@ mod tests {
         assert_eq!(RejectReason::StateStale.as_str(), "state_stale");
         assert!(!RejectReason::StateStale.is_live_gate());
         assert!(!RejectReason::GasDominates.is_live_gate());
+    }
+
+    #[test]
+    fn every_reject_reason_has_a_unique_stable_label() {
+        use std::collections::HashSet;
+        let labels: HashSet<&'static str> =
+            RejectReason::ALL.iter().map(|r| r.as_str()).collect();
+        assert_eq!(
+            labels.len(),
+            RejectReason::ALL.len(),
+            "duplicate RejectReason label"
+        );
+        assert_eq!(RejectReason::ALL.len(), 35, "ALL drifted from the enum");
     }
 
     #[test]

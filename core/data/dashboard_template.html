@@ -88,7 +88,7 @@ a:hover { text-decoration: underline; }
 .view { display: none; }
 .view.active { display: block; }
 .grid { display: grid; gap: 12px; }
-.kpis { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.kpis { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
 .card {
   background: linear-gradient(180deg, rgba(18,26,38,.95), rgba(14,21,32,.98));
   border: 1px solid var(--line); border-radius: 14px; padding: 12px 12px 10px;
@@ -143,6 +143,10 @@ tr.clickable:hover td, tr.active td { background: rgba(79,209,197,.08); }
 .searcher-row:last-child { border-bottom: 0; }
 .bar { height: 6px; background: var(--line); border-radius: 99px; overflow: hidden; margin-top: 4px; }
 .bar > i { display: block; height: 100%; background: var(--teal); }
+.num { text-align: right; }
+.cost-legend { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 8px; }
+.cost-legend span { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font: 11px var(--mono); }
+.cost-dot { width: 9px; height: 9px; border-radius: 2px; display: inline-block; }
 .caption { margin-top: 8px; color: var(--muted); font: 11px/1.4 var(--mono); }
 .footer-note { margin-top: 18px; color: var(--muted); font: 11px/1.5 var(--mono); text-align: center; }
 .ops-layout { min-height: 70vh; }
@@ -307,6 +311,7 @@ pre.raw {
 
     <section class="view active" id="view-overview">
       <div class="grid kpis" id="overview-kpis"></div>
+      <div class="badge-row" id="overview-quality" style="margin-top:10px"></div>
       <div class="grid row2" style="margin-top:14px">
         <div class="card"><h2>Profit &amp; activity</h2><div class="chart" id="chart-overview-pulse"></div><div class="caption" id="overview-pulse-cap"></div></div>
         <div class="card">
@@ -315,6 +320,11 @@ pre.raw {
           <div class="chart chart-gauge" id="chart-overview-priced"></div>
           <div class="caption">utility subkinds stay split · utility ≠ MEV strategy</div>
         </div>
+      </div>
+      <div class="card" style="margin-top:14px">
+        <h2>PnL over time · gross vs recorded cost</h2>
+        <div class="chart chart-tall" id="chart-overview-pnl"></div>
+        <div class="caption" id="overview-pnl-cap"></div>
       </div>
       <div class="grid row2b" style="margin-top:14px">
         <div class="card"><h2>Top searchers</h2><div id="overview-searchers"></div></div>
@@ -327,9 +337,55 @@ pre.raw {
     </section>
 
     <section class="view" id="view-searchers">
-      <div class="grid row2">
-        <div class="card"><h2>Searcher leaderboard</h2><div id="searchers-board"></div></div>
+      <div class="card">
+        <h2>Searcher economics · income vs recorded cost</h2>
+        <div class="table-wrap" style="max-height:none">
+          <table>
+            <thead id="searchers-sort"><tr>
+              <th>#</th>
+              <th><button type="button" class="sort-btn" data-sec-sort="actor">Searcher<span class="sort-ind"></span></button></th>
+              <th class="num"><button type="button" class="sort-btn" data-sec-sort="ops">Ops<span class="sort-ind"></span></button></th>
+              <th class="num"><button type="button" class="sort-btn" data-sec-sort="flash">Flash / arb<span class="sort-ind"></span></button></th>
+              <th class="num"><button type="button" class="sort-btn" data-sec-sort="gross">Gross<span class="sort-ind"></span></button></th>
+              <th class="num"><button type="button" class="sort-btn" data-sec-sort="gas">Gas<span class="sort-ind"></span></button></th>
+              <th class="num"><button type="button" class="sort-btn" data-sec-sort="tip">Validator tip<span class="sort-ind"></span></button></th>
+              <th class="num"><button type="button" class="sort-btn" data-sec-sort="flashfee">Flash fee<span class="sort-ind"></span></button></th>
+              <th class="num"><button type="button" class="sort-btn" data-sec-sort="cost">Cost<span class="sort-ind"></span></button></th>
+              <th class="num"><button type="button" class="sort-btn" data-sec-sort="net">Net<span class="sort-ind"></span></button></th>
+              <th class="num"><button type="button" class="sort-btn" data-sec-sort="roi">ROI<span class="sort-ind"></span></button></th>
+            </tr></thead>
+            <tbody id="searchers-board"></tbody>
+          </table>
+        </div>
+        <div class="caption" id="searchers-cost-cap"></div>
+        <div class="badge-row" id="searchers-quality" style="margin-top:10px"></div>
+      </div>
+      <div class="grid row2" style="margin-top:14px">
+        <div class="card">
+          <h2>Cost breakdown · top searchers</h2>
+          <div class="chart chart-tall" id="chart-searchers-cost"></div>
+          <div class="cost-legend">
+            <span><i class="cost-dot" style="background:#64748b"></i>Gas ex-tip</span>
+            <span><i class="cost-dot" style="background:#fbbf24"></i>Validator tip</span>
+            <span><i class="cost-dot" style="background:#38bdf8"></i>Flash fee</span>
+          </div>
+          <div class="caption">Validator tip is the priority-fee share of recorded gas. Avalanche C-Chain has no PBS/builder tip, and forwarded builder payments are not observable in logs-only data.</div>
+        </div>
         <div class="card"><h2>Net by strategy</h2><div class="chart chart-tall" id="chart-searchers-net"></div><div class="caption" id="searchers-net-cap"></div></div>
+      </div>
+      <div class="grid row2b" style="margin-top:14px">
+        <div class="card">
+          <h2>Financing provenance · flash vs no recorded flash</h2>
+          <div class="table-wrap" style="max-height:none">
+            <table><thead><tr><th>Searcher</th><th class="num">Arb ops</th><th class="num">Flash</th><th class="num">No flash</th><th>Providers</th></tr></thead><tbody id="searchers-financing"></tbody></table>
+          </div>
+          <div class="caption" id="searchers-funding-cap"></div>
+        </div>
+        <div class="card">
+          <h2>Searcher share over time</h2>
+          <div class="chart chart-tall" id="chart-searchers-share"></div>
+          <div class="caption" id="searchers-share-cap"></div>
+        </div>
       </div>
     </section>
 
@@ -378,6 +434,11 @@ pre.raw {
         <div class="card"><h2>Searcher leaderboard</h2><div id="analytics-searchers"></div></div>
         <div class="card"><h2>Net by strategy</h2><div class="chart chart-sm" id="chart-analytics-net"></div><div class="caption" id="analytics-net-cap"></div></div>
         <div class="card"><h2>AMM swap activity</h2><div class="chart chart-sm" id="chart-analytics-amm"></div></div>
+      </div>
+      <div class="card" style="margin-top:12px">
+        <h2>Same-block searcher competition</h2>
+        <div class="chart chart-tall" id="chart-analytics-competition"></div>
+        <div class="caption" id="analytics-competition-cap"></div>
       </div>
       <div class="card" style="margin-top:12px">
         <h2>Profit vs volume</h2>
@@ -467,7 +528,9 @@ pre.raw {
     legacyHash: null,
     q: "",
     sortKey: "time",
-    sortDir: "desc"
+    sortDir: "desc",
+    secSort: "net",
+    secDir: "desc"
   };
 
   /* op_index row: [ts, slice_id, conf, flags, actor_id, eoa_id, contract_id|null, block, tx_id,
@@ -640,6 +703,85 @@ pre.raw {
   function usdAxisValue(v) {
     if (v == null || Number.isNaN(v)) return null;
     return v;
+  }
+  /** Compact income-vs-cost line shared by the overview and analytics leaderboards. */
+  function searcherMeta(a) {
+    var bits = [(a.ops || 0) + " op"];
+    if (a.gross_usd != null) bits.push("in " + usd(a.gross_usd));
+    if (a.cost_priced) bits.push("cost " + usd(a.cost_usd));
+    bits.push("net " + usd(a.net_usd, true));
+    return bits.join(" · ");
+  }
+  function roiCell(v) {
+    if (v == null || !Number.isFinite(v)) return '<span class="null">—</span>';
+    return '<span class="' + (v < 0 ? "loss" : "gain") + '">' + percent(v) + "</span>";
+  }
+  /** Pricing-quality coverage badges: null USD is unknown, never zero. */
+  function qualityBadgeHtml() {
+    var bits = [];
+    function add(label, cls, title) {
+      bits.push('<span class="pill ' + (cls || "") + '" title="' + esc(title || "") + '">' + esc(label) + "</span>");
+    }
+    add("priced " + (Q.ops_priced || 0), "ok", "operations with a finite gross USD value");
+    add("unpriced " + (Q.ops_unpriced || 0), Q.ops_unpriced ? "warn" : "", "unpriced means unknown, never zero");
+    if (Q.ops_approx) add("approx usd " + Q.ops_approx, "warn", "approximate USD conversion");
+    if (Q.ops_native_unpriced) add("native unpriced " + Q.ops_native_unpriced, "warn", "a native leg could not be priced");
+    if (Q.ops_multi_asset) add("multi-asset " + Q.ops_multi_asset, "", "income spans several priced assets");
+    if (Q.ops_pricing_clamped) add("clamped " + Q.ops_pricing_clamped, "warn", "a price hit a safety clamp");
+    if (Q.ops_flash_fee_unpriced) add("flash unpriced " + Q.ops_flash_fee_unpriced, "warn", "financing fee unknown; excluded from cost and ROI");
+    if (Q.ops_excluded_from_net) add("excluded from net " + Q.ops_excluded_from_net, "", "kept visible but omitted from headline net");
+    if (Q.pricing_coverage_pct != null) add("coverage " + Q.pricing_coverage_pct.toFixed(1) + "%", "ok", "share of operations with priced income");
+    return bits.join("");
+  }
+  /** Flash vs no-recorded-flash split for one searcher (provenance, not a capital claim). */
+  function financingCell(a) {
+    var arb = a.arb_ops || 0;
+    if (!arb) return '<span class="null" title="no atomic-arb operations for this searcher">—</span>';
+    var flash = a.flash_ops || 0;
+    var none = a.no_flash_ops || 0;
+    var pct = Math.round(100 * flash / arb);
+    var title = "flash-financed " + flash + " / " + arb + " arb ops; " + none
+      + " with no recorded flash provider. Absence is not proof of own capital: recording gaps and pre-WP5 rows also land here.";
+    return '<span title="' + esc(title) + '">' + pct + '% <span class="caption">(' + flash + "/" + arb + ")</span></span>";
+  }
+  function searcherSortValue(a, key) {
+    switch (key) {
+      case "actor": return String(a.label || a.competitor || "").toLowerCase();
+      case "ops": return a.ops || 0;
+      case "flash": return a.arb_ops ? (a.flash_ops || 0) / a.arb_ops : null;
+      case "gross": return a.priced_ops ? a.gross_usd : null;
+      case "gas": return a.gas_priced ? a.gas_usd : null;
+      case "tip": return a.priority_fee_priced ? a.priority_fee_usd : null;
+      case "flashfee": return a.flash_fee_priced ? a.flash_fee_usd : null;
+      case "cost": return a.cost_priced ? a.cost_usd : null;
+      case "net": return a.net_usd;
+      case "roi": return a.roi_pct;
+      default: return null;
+    }
+  }
+  function sortedSearchers(actors) {
+    var key = state.secSort;
+    var dir = state.secDir === "asc" ? 1 : -1;
+    return actors.slice().sort(function (a, b) {
+      var av = searcherSortValue(a, key);
+      var bv = searcherSortValue(b, key);
+      var an = av == null || (typeof av === "number" && !Number.isFinite(av));
+      var bn = bv == null || (typeof bv === "number" && !Number.isFinite(bv));
+      // Unknown values always sink, regardless of sort direction.
+      if (an && bn) return (b.ops || 0) - (a.ops || 0);
+      if (an) return 1;
+      if (bn) return -1;
+      if (typeof av === "string") return av.localeCompare(bv) * dir;
+      return (av - bv) * dir;
+    });
+  }
+  function syncSearcherSortIndicators() {
+    document.querySelectorAll("#searchers-sort .sort-btn").forEach(function (b) {
+      var ind = b.querySelector(".sort-ind");
+      if (!ind) return;
+      ind.textContent = b.getAttribute("data-sec-sort") === state.secSort
+        ? (state.secDir === "asc" ? "↑" : "↓") : "";
+    });
   }
   function confidenceBadge(c) {
     var t = String(c || "");
@@ -894,14 +1036,17 @@ pre.raw {
     $("overview-kpis").innerHTML = [
       { l: "Net MEV profit", v: usd(K.net_usd, true), s: cov(K.net_priced, ops) },
       { l: "Gross profit", v: usd(K.gross_usd, false), s: cov(K.gross_priced, ops) },
-      { l: "MEV operations", v: String(ops), s: "" },
-      { l: "Searchers", v: String(K.searchers || 0), s: "competitors " + (K.competitors || 0) },
+      { l: "Recorded cost", v: usd((K.gas_usd || 0) + (K.flash_fee_usd || 0), false), s: "gas + flash · tip inside gas" },
       { l: "Gas", v: usd(K.gas_usd, false), s: cov(K.gas_priced, ops) },
-      { l: "Pricing coverage", v: (Q.pricing_coverage_pct != null ? Q.pricing_coverage_pct.toFixed(1) + "%" : "—"), s: priced + " / " + ops + " priced" }
+      { l: "Validator tip", v: usd(K.priority_fee_usd, false), s: (K.priority_fee_priced || 0) + " / " + ops + " decomposable" },
+      { l: "Flash fee", v: usd(K.flash_fee_usd, false), s: cov(K.flash_fee_priced, ops) },
+      { l: "MEV operations", v: String(ops), s: priced + " priced" },
+      { l: "Searchers", v: String(K.searchers || 0), s: "competitors " + (K.competitors || 0) }
     ].map(function (x) {
       return '<div class="card kpi"><div class="kpi-label">' + esc(x.l) + '</div><div class="kpi-value">'
         + x.v + '</div><div class="kpi-sub">' + esc(x.s) + "</div></div>";
     }).join("");
+    $("overview-quality").innerHTML = qualityBadgeHtml();
 
     var mix = rollMix();
     var ss = strategySeries();
@@ -1020,6 +1165,50 @@ pre.raw {
       });
     }
 
+    // PnL over time: per-bucket gross vs recorded cost plus cumulative net.
+    var cPnl = chart("chart-overview-pnl");
+    if (cPnl) {
+      var cumNet = 0;
+      var cumData = series.map(function (p) { cumNet += p.net_usd || 0; return +cumNet.toFixed(6); });
+      cPnl.setOption({
+        backgroundColor: "transparent",
+        textStyle: darkText(),
+        legend: { type: "scroll", bottom: 0, textStyle: darkText(), pageTextStyle: darkText() },
+        tooltip: { trigger: "axis", confine: true, axisPointer: { type: "shadow" }, formatter: function (items) {
+          if (!items || !items.length) return "";
+          var i = items[0].dataIndex, p = series[i];
+          return esc(dateTime(p.bucket_start))
+            + "<br>Gross " + usd(p.gross_usd, true)
+            + "<br>Gas " + usd(p.gas_usd) + " (tip " + usd(p.priority_fee_usd) + ")"
+            + "<br>Flash fee " + usd(p.flash_fee_usd)
+            + "<br>Cost " + usd(p.cost_usd)
+            + "<br>Net " + usd(p.net_usd, true)
+            + "<br>Cumulative net " + usd(cumData[i], true)
+            + "<br>" + (p.searchers || 0) + " searchers · " + (p.ops || 0) + " ops";
+        } },
+        grid: { left: 54, right: 58, top: 18, bottom: 52 },
+        xAxis: { type: "category", data: series.map(function (p) { return fmtTime(p.bucket_start); }), axisLabel: darkText(), axisLine: { lineStyle: { color: "#1c2838" } } },
+        yAxis: [
+          { type: "value", axisLabel: darkText(), splitLine: { lineStyle: { color: "#1c2838" } } },
+          { type: "value", axisLabel: darkText(), splitLine: { show: false } }
+        ],
+        series: [
+          { name: "Gross", type: "bar", barMaxWidth: 18,
+            data: series.map(function (p) { return p.priced_ops ? p.gross_usd : null; }),
+            itemStyle: { color: "#34d399" } },
+          { name: "Cost (gas + flash)", type: "bar", barMaxWidth: 18,
+            data: series.map(function (p) { return p.cost_usd || 0; }),
+            itemStyle: { color: "#f87171" } },
+          { name: "Cumulative net", type: "line", yAxisIndex: 1, smooth: true,
+            symbol: "circle", symbolSize: 6,
+            lineStyle: { width: 2.2, color: "#2dd4bf", shadowBlur: 10, shadowColor: "rgba(45,212,191,.4)" },
+            itemStyle: { color: "#2dd4bf" }, data: cumData }
+        ]
+      });
+    }
+    $("overview-pnl-cap").textContent = (Q.ops_unpriced || 0)
+      + " unpriced ops have no gross bar · cost = recorded gas + known flash fee (validator tip inside gas) · cumulative net omits operations with incomplete net evidence · unobserved builder payments are not included";
+
     var actors = (P.actors || []).slice(0, 8);
     var maxNet = Math.max.apply(null, actors.map(function (a) { return Math.abs(a.net_usd || 0); }).concat([1]));
     $("overview-searchers").innerHTML = actors.map(function (a, i) {
@@ -1027,7 +1216,7 @@ pre.raw {
       return '<div class="searcher-row"><div class="meta">' + (i + 1) + '</div><div>'
         + '<div>' + esc(short(a.competitor)) + (a.label ? (' · ' + esc(a.label)) : "") + "</div>"
         + '<div class="bar"><i style="width:' + w + '%"></i></div></div>'
-        + '<div class="meta">' + (a.ops || 0) + " op · " + usd(a.net_usd, true) + "</div></div>";
+        + '<div class="meta">' + searcherMeta(a) + "</div></div>";
     }).join("") || '<div class="empty">No searchers</div>';
 
     // Full-window competitor split from the complete (untruncated) op index.
@@ -1079,14 +1268,92 @@ pre.raw {
 
   function renderSearchers() {
     var actors = P.actors || [];
-    var maxOps = Math.max.apply(null, actors.map(function (a) { return a.ops || 0; }).concat([1]));
-    $("searchers-board").innerHTML = actors.slice(0, 24).map(function (a, i) {
-      var w = Math.round(100 * (a.ops || 0) / maxOps);
-      return '<div class="searcher-row"><div class="meta">' + (i + 1) + '</div><div>'
-        + esc(short(a.competitor)) + (a.label ? (" · " + esc(a.label)) : "")
-        + '<div class="bar"><i style="width:' + w + '%"></i></div></div>'
-        + '<div class="meta">' + (a.ops || 0) + " · " + usd(a.net_usd, true) + "</div></div>";
-    }).join("") || '<div class="empty">No searchers</div>';
+    var ordered = sortedSearchers(actors);
+    $("searchers-board").innerHTML = ordered.slice(0, 40).map(function (a, i) {
+      var label = esc(short(a.competitor)) + (a.label ? (" · " + esc(a.label)) : "");
+      return "<tr>"
+        + '<td class="meta">' + (i + 1) + "</td>"
+        + "<td>" + label + '<div class="token-line">' + esc(a.competitor) + "</div></td>"
+        + '<td class="num">' + (a.ops || 0) + "</td>"
+        + '<td class="num">' + financingCell(a) + "</td>"
+        + '<td class="num">' + usd(a.gross_usd) + "</td>"
+        + '<td class="num">' + usd(a.gas_usd) + "</td>"
+        + '<td class="num">' + usd(a.priority_fee_usd) + "</td>"
+        + '<td class="num">' + usd(a.flash_fee_usd) + "</td>"
+        + '<td class="num">' + usd(a.cost_usd) + "</td>"
+        + '<td class="num">' + usd(a.net_usd, true) + "</td>"
+        + '<td class="num">' + roiCell(a.roi_pct) + "</td>"
+        + "</tr>";
+    }).join("") || '<tr><td colspan="11" class="empty">No searchers</td></tr>';
+    syncSearcherSortIndicators();
+    $("searchers-cost-cap").textContent = actors.length + " searchers · sorted by " + state.secSort + " " + state.secDir
+      + " · Cost = recorded gas + known flash-loan fees"
+      + " · ROI uses operations with complete cost and net evidence"
+      + (Q.ops_flash_fee_unpriced ? " · " + Q.ops_flash_fee_unpriced + " ops have unpriced flash fees" : "");
+    $("searchers-quality").innerHTML = qualityBadgeHtml();
+
+    // Financing provenance: flash-financed vs no recorded flash provider.
+    var financing = actors.filter(function (a) { return (a.arb_ops || 0) > 0; })
+      .sort(function (a, b) { return (b.arb_ops || 0) - (a.arb_ops || 0); });
+    $("searchers-financing").innerHTML = financing.slice(0, 20).map(function (a) {
+      var providers = Object.keys(a.funding_providers || {}).map(function (k) {
+        return k + " ×" + a.funding_providers[k];
+      }).join(" · ");
+      return "<tr><td>" + esc(short(a.competitor))
+        + (a.label ? ('<div class="token-line">' + esc(a.label) + "</div>") : "") + "</td>"
+        + '<td class="num">' + (a.arb_ops || 0) + "</td>"
+        + '<td class="num">' + (a.flash_ops || 0) + "</td>"
+        + '<td class="num">' + (a.no_flash_ops || 0) + "</td>"
+        + "<td>" + esc(providers || "—") + "</td></tr>";
+    }).join("") || '<tr><td colspan="5" class="empty">No atomic-arb operations in this window</td></tr>';
+    var fundedOps = financing.reduce(function (n, a) { return n + (a.flash_ops || 0); }, 0);
+    var noFlashOps = financing.reduce(function (n, a) { return n + (a.no_flash_ops || 0); }, 0);
+    $("searchers-funding-cap").textContent = "Flash-financed arb ops: " + fundedOps
+      + " · no recorded flash provider: " + noFlashOps
+      + " · provider provenance comes from detail tags and receipt evidence. "
+      + "No recorded flash is not proof of own capital: recording gaps and pre-WP5 rows also appear here.";
+
+    var topCost = actors.filter(function (a) { return (a.cost_usd || 0) > 0; })
+      .sort(function (a, b) { return (b.cost_usd || 0) - (a.cost_usd || 0); })
+      .slice(0, 12).reverse();
+    var cCost = chart("chart-searchers-cost");
+    if (cCost) {
+      if (!topCost.length) {
+        cCost.setOption({
+          backgroundColor: "transparent",
+          graphic: [{ type: "text", left: "center", top: "middle", style: { text: "No recorded cost in this window", fill: "#7f91ab" } }]
+        });
+      } else {
+        cCost.setOption({
+          backgroundColor: "transparent",
+          textStyle: darkText(),
+          tooltip: { trigger: "axis", confine: true, axisPointer: { type: "shadow" }, formatter: function (items) {
+            var i = items[0].dataIndex;
+            var a = topCost[i];
+            return esc(short(a.competitor)) + (a.label ? (" · " + esc(a.label)) : "")
+              + "<br>Gross " + usd(a.gross_usd) + "<br>Gas " + usd(a.gas_usd)
+              + "<br>Validator tip " + usd(a.priority_fee_usd)
+              + "<br>Flash fee " + usd(a.flash_fee_usd)
+              + "<br>Cost " + usd(a.cost_usd) + "<br>Net " + usd(a.net_usd, true);
+          } },
+          grid: { left: 118, right: 20, top: 8, bottom: 24 },
+          xAxis: { type: "value", axisLabel: darkText(), splitLine: { lineStyle: { color: "#1c2838" } } },
+          yAxis: { type: "category", data: topCost.map(function (a) { return short(a.competitor); }), axisLabel: darkText() },
+          series: [
+            { name: "Gas ex-tip", type: "bar", stack: "cost", barMaxWidth: 22,
+              data: topCost.map(function (a) { return Math.max(0, (a.gas_usd || 0) - (a.priority_fee_usd || 0)); }),
+              itemStyle: { color: "#64748b" } },
+            { name: "Validator tip", type: "bar", stack: "cost",
+              data: topCost.map(function (a) { return Math.max(0, a.priority_fee_usd || 0); }),
+              itemStyle: { color: "#fbbf24" } },
+            { name: "Flash fee", type: "bar", stack: "cost",
+              data: topCost.map(function (a) { return Math.max(0, a.flash_fee_usd || 0); }),
+              itemStyle: { color: "#38bdf8", borderRadius: [0, 4, 4, 0] } }
+          ]
+        });
+      }
+    }
+
     var mix = rollMix().slice().sort(function (a, b) { return a.net - b.net; });
     var cNet = chart("chart-searchers-net");
     if (cNet) {
@@ -1112,6 +1379,59 @@ pre.raw {
     }
     $("searchers-net-cap").textContent = (Q.ops_unpriced || 0)
       + " unpriced ops excluded from USD · utility subkinds shown separately";
+
+    // Searcher share over time from the full (untruncated) op index.
+    var OI = P.op_index || {};
+    var oiRows = OI.rows || [];
+    var oiActors = OI.actors || [];
+    var bucket = P.bucket_secs || 3600;
+    var shareBuckets = {};
+    oiRows.forEach(function (r) {
+      var b = Math.floor(r[0] / bucket) * bucket;
+      var acc = shareBuckets[b] || (shareBuckets[b] = { total: 0, byActor: {} });
+      acc.total += 1;
+      acc.byActor[r[4]] = (acc.byActor[r[4]] || 0) + 1;
+    });
+    var shareKeys = Object.keys(shareBuckets).map(Number).sort(function (a, b) { return a - b; });
+    var sharePairs = [];
+    actors.slice(0, 6).forEach(function (a) {
+      var id = oiActors.indexOf(a.competitor);
+      if (id >= 0) sharePairs.push({ id: id, a: a });
+    });
+    var sharePalette = ["#2dd4bf", "#a78bfa", "#38bdf8", "#fbbf24", "#f472b6", "#34d399"];
+    var cShare = chart("chart-searchers-share");
+    if (cShare) {
+      cShare.setOption({
+        backgroundColor: "transparent",
+        textStyle: darkText(),
+        legend: { type: "scroll", bottom: 0, textStyle: darkText(), pageTextStyle: darkText() },
+        tooltip: { trigger: "axis", confine: true, formatter: function (items) {
+          if (!items || !items.length) return "";
+          var b = shareKeys[items[0].dataIndex];
+          var acc = shareBuckets[b] || { total: 0 };
+          return esc(dateTime(b)) + "<br>" + acc.total + " operations"
+            + items.map(function (p) { return "<br>" + esc(p.seriesName) + ": " + percent(p.value); }).join("");
+        } },
+        grid: { left: 44, right: 20, top: 14, bottom: 52 },
+        xAxis: { type: "category", data: shareKeys.map(fmtTime), axisLabel: darkText(), axisLine: { lineStyle: { color: "#1c2838" } } },
+        yAxis: { type: "value", max: 100, axisLabel: { color: "#8b9bb3", formatter: "{value}%" }, splitLine: { lineStyle: { color: "#1c2838" } } },
+        graphic: sharePairs.length ? [] : [{ type: "text", left: "center", top: "middle", style: { text: "No indexed searchers in this window", fill: "#7f91ab" } }],
+        series: sharePairs.map(function (p, i) {
+          return {
+            name: short(p.a.competitor),
+            type: "line", smooth: true, symbol: "none",
+            lineStyle: { width: 2, color: sharePalette[i % sharePalette.length] },
+            itemStyle: { color: sharePalette[i % sharePalette.length] },
+            data: shareKeys.map(function (b) {
+              var acc = shareBuckets[b];
+              return acc && acc.total ? +(100 * (acc.byActor[p.id] || 0) / acc.total).toFixed(2) : null;
+            })
+          };
+        })
+      });
+    }
+    $("searchers-share-cap").textContent = "Share of operations per bucket for the top searchers (full-window op index). "
+      + "Shares need not total 100% because searchers below the top six are not drawn.";
   }
 
   function renderPools() {
@@ -1368,7 +1688,7 @@ pre.raw {
       var w = Math.round(100 * (a.ops || 0) / maxOps);
       return '<div class="searcher-row"><div class="meta">' + (i + 1) + '</div><div>'
         + esc(short(a.competitor)) + '<div class="bar"><i style="width:' + w + '%"></i></div></div>'
-        + '<div class="meta">' + (a.ops || 0) + " · " + usd(a.net_usd, true) + "</div></div>";
+        + '<div class="meta">' + searcherMeta(a) + "</div></div>";
     }).join("");
 
     var cNet = chart("chart-analytics-net");
@@ -1421,6 +1741,53 @@ pre.raw {
         }]
       });
     }
+
+    // Same-block searcher competition: a crowding proxy from the op index, not
+    // proof that every searcher targeted the same opportunity.
+    var OIc = P.op_index || {};
+    var oiRowsC = OIc.rows || [];
+    var blockActors = {};
+    oiRowsC.forEach(function (r) {
+      var b = r[7];
+      var set = blockActors[b] || (blockActors[b] = {});
+      set[r[4]] = 1;
+    });
+    var blockKeys = Object.keys(blockActors);
+    var dist = { "1 searcher": 0, "2 searchers": 0, "3–4 searchers": 0, "5+ searchers": 0 };
+    var contested = 0;
+    blockKeys.forEach(function (b) {
+      var n = Object.keys(blockActors[b]).length;
+      if (n <= 1) dist["1 searcher"] += 1;
+      else if (n === 2) { dist["2 searchers"] += 1; contested += 1; }
+      else if (n <= 4) { dist["3–4 searchers"] += 1; contested += 1; }
+      else { dist["5+ searchers"] += 1; contested += 1; }
+    });
+    var distKeys = Object.keys(dist);
+    var cComp2 = chart("chart-analytics-competition");
+    if (cComp2) {
+      cComp2.setOption({
+        backgroundColor: "transparent",
+        textStyle: darkText(),
+        tooltip: { trigger: "item", confine: true, formatter: function (p) {
+          return esc(p.name) + "<br>" + p.value + " blocks ("
+            + (blockKeys.length ? (100 * p.value / blockKeys.length).toFixed(1) : "0.0") + "%)";
+        } },
+        grid: { left: 96, right: 40, top: 14, bottom: 30 },
+        xAxis: { type: "value", minInterval: 1, axisLabel: darkText(), splitLine: { lineStyle: { color: "#243044" } } },
+        yAxis: { type: "category", inverse: true, data: distKeys, axisLabel: darkText() },
+        graphic: blockKeys.length ? [] : [{ type: "text", left: "center", top: "middle", style: { text: "No indexed blocks in this window", fill: "#7f91ab" } }],
+        series: [{ type: "bar", barMaxWidth: 24,
+          data: distKeys.map(function (k) {
+            var color = k === "1 searcher" ? "#64748b" : k === "2 searchers" ? "#fbbf24" : "#fb7185";
+            return { value: dist[k], itemStyle: { color: color, borderRadius: [0, 4, 4, 0] } };
+          }),
+          label: { show: true, position: "right", color: "#cbd5e1", fontSize: 10 } }]
+      });
+    }
+    var compLoss = (S.metrics || {}).same_block_competition_loss_rate;
+    $("analytics-competition-cap").textContent = contested + " of " + blockKeys.length
+      + " indexed blocks have operations from more than one distinct searcher. This is a same-block crowding proxy, not proof of a shared opportunity or a gas war: separate opportunities can share a block, and a winner/loser pair needs the reverted competitor's sender, which this logs-only ingest does not persist (reverted arb attempts are aggregated reject rows without a sender)."
+      + (compLoss == null ? "" : " Paper-session same-block competition loss rate: " + percent(compLoss * 100) + ".");
 
     var pts = scatterPoints().filter(function (p) {
       return p.priced && p.volume_usd != null && p.net_profit_usd != null
@@ -1668,6 +2035,9 @@ pre.raw {
     var gas = ev ? ev.gas_cost_usd : row.gas_cost_usd;
     var vol = ev ? ev.volume_usd : row.volume_usd;
     var flash = ev && ev.flashloan_fee_usd != null ? ev.flashloan_fee_usd : row.flashloan_fee_usd;
+    var tip = ev ? ev.priority_fee_usd : null;
+    var costKnown = gas != null && !(ev && ev.flash_fee_unpriced);
+    var cost = costKnown ? Math.max(0, gas) + Math.max(0, flash || 0) : null;
     var acc = (ev && ev.details && ev.details.jit_accounting) || null;
     var netted = !!(ev && ev.details && ev.details.flashloan_fee_netted_in_ledger);
     var econ = (ev && ev.economics) || (row && row.economics) || null;
@@ -1676,7 +2046,10 @@ pre.raw {
     $("op-kpis").innerHTML = [
       { l: "Net profit", v: usd(net, true) },
       { l: "Gross profit", v: usd(gross, true) },
+      { l: "Recorded cost", v: usd(cost, false) },
       { l: "Gas", v: usd(gas, false) },
+      { l: "Validator tip", v: usd(tip, false) },
+      { l: "Flash fee", v: usd(flash, false) },
       { l: "Volume", v: usd(vol, false) }
     ].map(function (x) {
       return '<div class="card" style="background:var(--panel2)"><div class="kpi-label">'
@@ -1797,6 +2170,12 @@ pre.raw {
     ];
     if (ev && ev.flash_fee_unpriced) {
       factRows.push(["Flash fee", "unpriced — omitted from USD waterfall"]);
+    }
+    if (tip != null) {
+      factRows.push(["Validator tip", usd(tip) + " — priority-fee share of gas, not a builder payment"]);
+    }
+    if (cost != null) {
+      factRows.push(["Recorded cost", usd(cost) + " = gas " + usd(gas) + " + flash " + usd(flash || 0)]);
     }
     if (ev && ev.economics && ev.economics.roi_pct != null) {
       factRows.push(["Return on recorded cost", percent(ev.economics.roi_pct) + " (historical, not a forecast)"]);
@@ -2270,6 +2649,18 @@ pre.raw {
         state.sortDir = key === "kind" ? "asc" : "desc";
       }
       renderOperationsList();
+    });
+  });
+  document.querySelectorAll("#searchers-sort .sort-btn").forEach(function (b) {
+    b.addEventListener("click", function () {
+      var key = b.getAttribute("data-sec-sort");
+      if (state.secSort === key) {
+        state.secDir = state.secDir === "asc" ? "desc" : "asc";
+      } else {
+        state.secSort = key;
+        state.secDir = key === "actor" ? "asc" : "desc";
+      }
+      renderSearchers();
     });
   });
   document.body.addEventListener("click", function (e) {

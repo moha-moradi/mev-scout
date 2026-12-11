@@ -336,6 +336,96 @@ pub struct PaperConfig {
     /// representable in `MevOpportunity` and the exec planner.
     #[serde(default)]
     pub optimizer_split_route: bool,
+    /// Same-block inclusion auction model: `off` (default, legacy
+    /// unconditional-win), `probabilistic`, or `always_win`.
+    #[serde(default = "default_paper_competition")]
+    pub competition: String,
+    /// Fraction of gross profit offered to the builder (`0.0..=1.0`). Only used
+    /// when `competition != "off"`.
+    #[serde(default)]
+    pub bid_share: f64,
+    /// Keep at least this much net profit after paying the bid (wei, string).
+    #[serde(default = "default_zero_str")]
+    pub bid_min_profit_wei: String,
+    /// Deterministic seed for the probabilistic auction draw.
+    #[serde(default)]
+    pub bid_seed: u64,
+    /// Capital posture: `self_fund` (default) or `zero_balance`. `production`
+    /// is real-money and rejected at boot in paper mode.
+    #[serde(default = "default_paper_capital")]
+    pub capital: String,
+    /// When this path exists the loop runs observe-only: it still detects and
+    /// reports, but does not write to the virtual ledger.
+    #[serde(default)]
+    pub kill_switch_file: String,
+    /// Per-failure-class policy (`[paper.failure_policy]`).
+    #[serde(default)]
+    pub failure_policy: PaperFailurePolicyConfig,
+}
+
+/// `[paper.failure_policy]`. Every key is optional; omitted keys keep the
+/// lenient code default.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PaperFailurePolicyConfig {
+    #[serde(default = "default_failure_observe")]
+    pub rpc_gap: String,
+    #[serde(default = "default_failure_event")]
+    pub fetch_failed: String,
+    #[serde(default = "default_failure_event")]
+    pub backtest_failed: String,
+    #[serde(default = "default_failure_quarantine")]
+    pub pool_state_desync: String,
+    #[serde(default = "default_failure_exit")]
+    pub ledger_invariant: String,
+    #[serde(default = "default_failure_exit")]
+    pub reorg_too_deep: String,
+    #[serde(default = "default_failure_observe")]
+    pub kill_switch: String,
+    #[serde(default = "default_max_consecutive_failures")]
+    pub max_consecutive_failures: u32,
+}
+
+impl Default for PaperFailurePolicyConfig {
+    fn default() -> Self {
+        Self {
+            rpc_gap: default_failure_observe(),
+            fetch_failed: default_failure_event(),
+            backtest_failed: default_failure_event(),
+            pool_state_desync: default_failure_quarantine(),
+            ledger_invariant: default_failure_exit(),
+            reorg_too_deep: default_failure_exit(),
+            kill_switch: default_failure_observe(),
+            max_consecutive_failures: default_max_consecutive_failures(),
+        }
+    }
+}
+
+fn default_paper_capital() -> String {
+    "self_fund".to_string()
+}
+
+fn default_failure_observe() -> String {
+    "observe".to_string()
+}
+
+fn default_failure_event() -> String {
+    "event".to_string()
+}
+
+fn default_failure_quarantine() -> String {
+    "quarantine".to_string()
+}
+
+fn default_failure_exit() -> String {
+    "exit".to_string()
+}
+
+fn default_max_consecutive_failures() -> u32 {
+    5
+}
+
+fn default_paper_competition() -> String {
+    "off".to_string()
 }
 
 fn default_paper_sim() -> String {
@@ -390,6 +480,95 @@ impl PaperConfig {
         })
     }
 
+    /// Resolve the same-block auction model from `[paper]`. An invalid model or
+    /// out-of-range share is a boot error rather than a silent downgrade.
+    pub fn bid_policy(&self) -> anyhow::Result<crate::paper::BidPolicy> {
+        let model = crate::paper::CompetitionModel::parse(&self.competition).ok_or_else(|| {
+            anyhow::anyhow!(
+                "invalid paper.competition '{}': expected 'off', 'probabilistic', or 'always_win'",
+                self.competition
+            )
+        })?;
+        if !self.bid_share.is_finite() || !(0.0..=1.0).contains(&self.bid_share) {
+            anyhow::bail!(
+                "invalid paper.bid_share '{}': expected a finite fraction in [0.0, 1.0]",
+                self.bid_share
+            );
+        }
+        let min_profit_wei = self.bid_min_profit_wei.parse::<u128>().map_err(|e| {
+            anyhow::anyhow!(
+                "invalid paper.bid_min_profit_wei '{}': {e}",
+                self.bid_min_profit_wei
+            )
+        })?;
+        Ok(crate::paper::BidPolicy {
+            model,
+            bid_share: self.bid_share,
+            min_profit_wei,
+            seed: self.bid_seed,
+        })
+    }
+
+    /// Resolve the capital posture. `production` is a hard boot error: paper
+    /// mode must never quietly behave like a funded live wallet.
+    pub fn capital_posture(&self) -> anyhow::Result<crate::paper::CapitalPosture> {
+        let posture = crate::paper::CapitalPosture::parse(&self.capital).ok_or_else(|| {
+            anyhow::anyhow!(
+                "invalid paper.capital '{}': expected 'self_fund' or 'zero_balance'",
+                self.capital
+            )
+        })?;
+        if posture == crate::paper::CapitalPosture::Production {
+            anyhow::bail!(
+                "paper.capital = 'production' is not allowed: paper mode never trades real funds; \
+                 use 'self_fund' or 'zero_balance'"
+            );
+        }
+        Ok(posture)
+    }
+
+    /// Resolve `[paper.failure_policy]`. Unknown actions are a boot error.
+    pub fn failure_policy(&self) -> anyhow::Result<crate::paper::FailurePolicy> {
+        let p = &self.failure_policy;
+        let parse = |raw: &str, key: &str| {
+            crate::paper::FailureAction::parse(raw).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "invalid paper.failure_policy.{key} '{raw}': expected \
+                     'observe', 'event', 'quarantine', or 'exit'"
+                )
+            })
+        };
+        Ok(crate::paper::FailurePolicy {
+            rpc_gap: parse(&p.rpc_gap, "rpc_gap")?,
+            fetch_failed: parse(&p.fetch_failed, "fetch_failed")?,
+            backtest_failed: parse(&p.backtest_failed, "backtest_failed")?,
+            pool_state_desync: parse(&p.pool_state_desync, "pool_state_desync")?,
+            ledger_invariant: parse(&p.ledger_invariant, "ledger_invariant")?,
+            reorg_too_deep: parse(&p.reorg_too_deep, "reorg_too_deep")?,
+            kill_switch: parse(&p.kill_switch, "kill_switch")?,
+            max_consecutive_failures: p.max_consecutive_failures.max(1),
+        })
+    }
+
+    /// Boot-time validation for the ledger/budget numbers. Keep this separate
+    /// from the accessors so `Config` load can fail fast once.
+    pub fn validate(&self) -> anyhow::Result<()> {
+        let starting = self.starting_gas_wei_u128()?;
+        let reserve = self.reserve_wei_u128()?;
+        if reserve > starting {
+            anyhow::bail!(
+                "paper.reserve_wei {reserve} exceeds paper.starting_gas_wei {starting}"
+            );
+        }
+        if self.max_fills_per_block == 0 {
+            anyhow::bail!("paper.max_fills_per_block must be >= 1");
+        }
+        self.capital_posture()?;
+        self.failure_policy()?;
+        self.bid_policy()?;
+        Ok(())
+    }
+
     pub fn sim_mode(&self) -> anyhow::Result<crate::paper::SimMode> {
         crate::paper::SimMode::parse(&self.sim).ok_or_else(|| {
             anyhow::anyhow!(
@@ -442,6 +621,13 @@ impl Default for PaperConfig {
             anvil_url: String::new(),
             optimizer_sweep: false,
             optimizer_split_route: false,
+            competition: default_paper_competition(),
+            bid_share: 0.0,
+            bid_min_profit_wei: default_zero_str(),
+            bid_seed: 0,
+            capital: default_paper_capital(),
+            kill_switch_file: String::new(),
+            failure_policy: PaperFailurePolicyConfig::default(),
         }
     }
 }
@@ -1615,5 +1801,39 @@ rpc_urls = ["https://broken.example/${NO_CLOSING"]
         };
         assert!(!split_only.amount_sweep().enabled);
         assert!(!split_only.amount_sweep().split_route);
+    }
+
+    #[test]
+    fn bid_policy_defaults_off_and_rejects_bad_input() {
+        let paper = PaperConfig::default();
+        let bid = paper.bid_policy().unwrap();
+        assert!(bid.is_off());
+        assert_eq!(bid.bid_share, 0.0);
+
+        let bad_model = PaperConfig {
+            competition: "sometimes".into(),
+            ..PaperConfig::default()
+        };
+        assert!(bad_model.bid_policy().is_err());
+
+        let bad_share = PaperConfig {
+            competition: "probabilistic".into(),
+            bid_share: 1.5,
+            ..PaperConfig::default()
+        };
+        assert!(bad_share.bid_policy().is_err());
+
+        let ok = PaperConfig {
+            competition: "probabilistic".into(),
+            bid_share: 0.6,
+            bid_min_profit_wei: "1000".into(),
+            bid_seed: 42,
+            ..PaperConfig::default()
+        };
+        let bid = ok.bid_policy().unwrap();
+        assert!(!bid.is_off());
+        assert_eq!(bid.bid_share, 0.6);
+        assert_eq!(bid.min_profit_wei, 1_000);
+        assert_eq!(bid.seed, 42);
     }
 }

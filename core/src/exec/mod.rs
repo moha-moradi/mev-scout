@@ -16,7 +16,7 @@ pub use anvil::{anvil_args, AnvilNode};
 pub use artifacts::{creation_bytecode, deployed_bytecode, ABI_VERSION};
 pub use calldata::{encode_execute, EXECUTE_SIG};
 pub use plan::{plan_from_opportunity, ExecLeg, ExecPlan, PlanError, VenueRouters};
-pub use session::{execute_ledger, ExecContext};
+pub use session::{execute_ledger, DeploymentIdentity, ExecContext};
 
 use std::str::FromStr;
 

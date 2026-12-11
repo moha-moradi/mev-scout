@@ -1,6 +1,8 @@
 //! Paper-session data contracts (virtual-fund bot P&L).
-use alloy::primitives::Address;
+use alloy::primitives::{Address, B256};
 use serde::{Deserialize, Serialize};
+
+use crate::explorer::reject::RejectReason;
 
 /// Why a detected opportunity was not taken as a paper fill.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -15,6 +17,10 @@ pub enum FillSkipReason {
     PoolConflict,
     /// Hit `max_fills_per_block` safety cap.
     MaxFillsPerBlock,
+    /// Lost the same-block inclusion auction to a competitor; nothing booked.
+    Outbid,
+    /// The bid would have left no positive profit above `min_profit_wei`.
+    BidUnprofitable,
     /// State snapshot missing for this candidate under `--sim state`.
     SimNotQuotable,
     /// Re-quoted net ≤ 0 after earlier fills moved the market.
@@ -39,6 +45,53 @@ pub enum FillSkipReason {
 }
 
 impl FillSkipReason {
+    /// Every variant, for exhaustiveness tests and the `RejectReason` mapping.
+    pub const ALL: [FillSkipReason; 17] = [
+        Self::NotNativeUnit,
+        Self::NonPositiveNet,
+        Self::InsufficientGas,
+        Self::PoolConflict,
+        Self::MaxFillsPerBlock,
+        Self::Outbid,
+        Self::BidUnprofitable,
+        Self::SimNotQuotable,
+        Self::SimPriceConsumed,
+        Self::SimRepayShortfall,
+        Self::SimPathUnavailable,
+        Self::SimStrategyUnsupported,
+        Self::ExecRevert,
+        Self::ExecBuildFailed,
+        Self::ExecStrategyUnsupported,
+        Self::ExecVenueUnsupported,
+        Self::OutOfCore,
+    ];
+
+    /// Map a paper skip reason onto the shared explorer rejection vocabulary.
+    /// The mapping is intentionally many-to-one: `RejectReason` is the stable
+    /// cross-job label, while `FillSkipReason` keeps the ledger-specific detail.
+    pub fn reject_reason(self) -> RejectReason {
+        use RejectReason as R;
+        match self {
+            Self::NotNativeUnit => R::Other,
+            Self::NonPositiveNet => R::QuoteNonpositive,
+            Self::InsufficientGas => R::BalanceInsufficient,
+            Self::PoolConflict => R::MaxCandidates,
+            Self::MaxFillsPerBlock => R::MaxCandidates,
+            Self::Outbid => R::BuilderTip,
+            Self::BidUnprofitable => R::BelowMinProfit,
+            Self::SimNotQuotable => R::SimFailed,
+            Self::SimPriceConsumed => R::QuoteDrift,
+            Self::SimRepayShortfall => R::RepayFailed,
+            Self::SimPathUnavailable => R::NoPath,
+            Self::SimStrategyUnsupported => R::NoPath,
+            Self::ExecRevert => R::SimFailed,
+            Self::ExecBuildFailed => R::SimFailed,
+            Self::ExecStrategyUnsupported => R::NoPath,
+            Self::ExecVenueUnsupported => R::NoPath,
+            Self::OutOfCore => R::Other,
+        }
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::NotNativeUnit => "not_native_unit",
@@ -46,6 +99,8 @@ impl FillSkipReason {
             Self::InsufficientGas => "insufficient_gas",
             Self::PoolConflict => "pool_conflict",
             Self::MaxFillsPerBlock => "max_fills_per_block",
+            Self::Outbid => "outbid",
+            Self::BidUnprofitable => "bid_unprofitable",
             Self::SimNotQuotable => "sim_not_quotable",
             Self::SimPriceConsumed => "sim_price_consumed",
             Self::SimRepayShortfall => "sim_repay_shortfall",
@@ -183,6 +238,302 @@ impl std::fmt::Display for SimMode {
     }
 }
 
+/// How the accepted trade size was chosen.
+///
+/// The report must never call a size "optimal": a bounded grid sweep has a best
+/// point but no proof it is the global optimum, so the label says exactly what
+/// was searched. `steps` is stored numerically so "best of 9 points" is honest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum SizingEvidence {
+    /// Detector's own quote, no further search.
+    #[default]
+    DetectorQuote,
+    /// Bounded grid sweep; `steps` is the number of points evaluated.
+    GridBounded { steps: u16 },
+    /// Closed-form, proven solution (reserved for future solvers).
+    ClosedForm,
+}
+
+impl SizingEvidence {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::DetectorQuote => "detector_quote",
+            Self::GridBounded { .. } => "grid_bounded",
+            Self::ClosedForm => "closed_form",
+        }
+    }
+
+    /// DB form: `detector_quote`, `grid_bounded:<steps>`, or `closed_form`.
+    pub fn db_label(self) -> String {
+        match self {
+            Self::DetectorQuote => "detector_quote".to_string(),
+            Self::GridBounded { steps } => format!("grid_bounded:{steps}"),
+            Self::ClosedForm => "closed_form".to_string(),
+        }
+    }
+
+    /// Report wording. Never says "optimal".
+    pub fn report_label(self) -> String {
+        match self {
+            Self::DetectorQuote => "detector quote".to_string(),
+            Self::GridBounded { steps } => format!("best of {steps}-point grid"),
+            Self::ClosedForm => "closed-form".to_string(),
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        let s = s.trim();
+        if s == "detector_quote" {
+            return Some(Self::DetectorQuote);
+        }
+        if s == "closed_form" {
+            return Some(Self::ClosedForm);
+        }
+        if let Some(n) = s.strip_prefix("grid_bounded:") {
+            return n.parse::<u16>().ok().map(|steps| Self::GridBounded { steps });
+        }
+        None
+    }
+}
+
+impl std::fmt::Display for SizingEvidence {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.db_label())
+    }
+}
+
+/// Closed decision vocabulary for one opportunity frame.
+///
+/// `RejectReason` (the explorer's cross-job label) is the single reason source;
+/// this enum only adds the operational *shape* of the outcome. A `Bid` is only
+/// emitted after every gate passed, so the ledger never re-rejects it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Decision {
+    Bid {
+        order_id: String,
+        bid_wei: u128,
+        max_priority_fee_wei: u128,
+    },
+    Observe {
+        reason: RejectReason,
+    },
+    Drop {
+        reason: RejectReason,
+    },
+}
+
+impl Decision {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Bid { .. } => "bid",
+            Self::Observe { .. } => "observe",
+            Self::Drop { .. } => "drop",
+        }
+    }
+
+    pub fn reason(&self) -> Option<RejectReason> {
+        match self {
+            Self::Bid { .. } => None,
+            Self::Observe { reason } | Self::Drop { reason } => Some(*reason),
+        }
+    }
+
+    pub fn is_bid(&self) -> bool {
+        matches!(self, Self::Bid { .. })
+    }
+
+    pub fn bid(order_id: impl Into<String>, bid_wei: u128, max_priority_fee_wei: u128) -> Self {
+        Self::Bid {
+            order_id: order_id.into(),
+            bid_wei,
+            max_priority_fee_wei,
+        }
+    }
+
+    /// Operational shape of a rejection: transient/state reasons are
+    /// `Observe` (the frame may become actionable on a later head), hard
+    /// reasons are `Drop`. This is the only place the mapping lives.
+    pub fn from_reject(reason: RejectReason) -> Self {
+        if reason.is_observe() {
+            Self::Observe { reason }
+        } else {
+            Self::Drop { reason }
+        }
+    }
+
+    /// `true` for a decision that did not bid but should be re-evaluated.
+    pub fn is_observe(&self) -> bool {
+        matches!(self, Self::Observe { .. })
+    }
+}
+
+/// Session counts of the closed decision vocabulary.
+///
+/// The ledger only ever emits `Bid` for an order that passed every gate, so a
+/// `bid` count is exactly the fill count; `observe`/`drop` split the skips by
+/// whether the frame can become actionable on a later head.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DecisionTally {
+    pub bid: u64,
+    pub observe: u64,
+    pub drop: u64,
+}
+
+impl DecisionTally {
+    pub fn record(&mut self, decision: &Decision) {
+        match decision {
+            Decision::Bid { .. } => self.bid = self.bid.saturating_add(1),
+            Decision::Observe { .. } => self.observe = self.observe.saturating_add(1),
+            Decision::Drop { .. } => self.drop = self.drop.saturating_add(1),
+        }
+    }
+
+    pub fn total(&self) -> u64 {
+        self.bid
+            .saturating_add(self.observe)
+            .saturating_add(self.drop)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.total() == 0
+    }
+}
+
+/// Lifecycle state of one paper order.
+///
+/// Mirrors degenbot's submission ledger (`Signed → Broadcast → Landed / Stale /
+/// Orphaned`) without a wire: `Planned → Simulated → Accepted → Settled`, with
+/// `Stale` / `Orphaned` for reorgs and `Dropped` for a rejected decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PaperOrderState {
+    Planned,
+    Simulated { net_wei: i128, gas_used: u64 },
+    Accepted { wallet_before: u128, wallet_after: u128 },
+    Settled { block: u64, net_wei: i128 },
+    /// Reorg rewound past this order's block; it was canonical before.
+    Stale { at_block: u64 },
+    /// Parent block vanished before the order settled; revert its profit.
+    Orphaned { ancestor: u64 },
+    Dropped(RejectReason),
+}
+
+impl PaperOrderState {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Planned => "planned",
+            Self::Simulated { .. } => "simulated",
+            Self::Accepted { .. } => "accepted",
+            Self::Settled { .. } => "settled",
+            Self::Stale { .. } => "stale",
+            Self::Orphaned { .. } => "orphaned",
+            Self::Dropped(_) => "dropped",
+        }
+    }
+
+    /// A state that still expects a later transition.
+    pub fn is_open(self) -> bool {
+        matches!(
+            self,
+            Self::Planned | Self::Simulated { .. } | Self::Accepted { .. }
+        )
+    }
+
+    /// `Stale` / `Orphaned` / `Dropped` never transition again.
+    pub fn is_terminal(self) -> bool {
+        matches!(
+            self,
+            Self::Stale { .. } | Self::Orphaned { .. } | Self::Dropped(_)
+        )
+    }
+}
+
+fn order_transition_allowed(from: PaperOrderState, to: PaperOrderState) -> bool {
+    use PaperOrderState as S;
+    match (from, to) {
+        (S::Planned, S::Simulated { .. })
+        | (S::Planned, S::Accepted { .. })
+        | (S::Planned, S::Settled { .. })
+        | (S::Simulated { .. }, S::Accepted { .. })
+        | (S::Simulated { .. }, S::Settled { .. })
+        | (S::Accepted { .. }, S::Settled { .. })
+        | (S::Settled { .. }, S::Stale { .. }) => true,
+        // Any not-yet-terminal order can be dropped or orphaned.
+        (from, S::Dropped(_)) | (from, S::Orphaned { .. }) => from.is_open(),
+        // An accepted-but-not-settled order can also go stale on a rewind.
+        (S::Accepted { .. }, S::Stale { .. }) => true,
+        _ => false,
+    }
+}
+
+/// One paper order from planning to its final fate.
+///
+/// `PaperOrder` is the order truth; `paper_fills` is the accounting truth. They
+/// are reconciled per head and never merged into a single row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaperOrder {
+    pub order_id: String,
+    pub session_id: String,
+    pub block_number: u64,
+    /// Hash of the block whose state the decision was made on (reorg matching).
+    pub parent_hash: B256,
+    pub canonical_id: Option<String>,
+    pub strategy: String,
+    pub state: PaperOrderState,
+    pub planned_net_wei: i128,
+    pub borrowed_wei: u128,
+    pub sizing: SizingEvidence,
+    pub updated_at: u64,
+}
+
+impl PaperOrder {
+    #[allow(clippy::too_many_arguments)]
+    pub fn planned(
+        session_id: impl Into<String>,
+        order_id: impl Into<String>,
+        block_number: u64,
+        parent_hash: B256,
+        canonical_id: Option<String>,
+        strategy: impl Into<String>,
+        planned_net_wei: i128,
+        borrowed_wei: u128,
+        sizing: SizingEvidence,
+        updated_at: u64,
+    ) -> Self {
+        Self {
+            order_id: order_id.into(),
+            session_id: session_id.into(),
+            block_number,
+            parent_hash,
+            canonical_id,
+            strategy: strategy.into(),
+            state: PaperOrderState::Planned,
+            planned_net_wei,
+            borrowed_wei,
+            sizing,
+            updated_at,
+        }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.state.is_open()
+    }
+
+    pub fn is_terminal(&self) -> bool {
+        self.state.is_terminal()
+    }
+
+    /// Move to `next` if the transition is legal. Returns `false` (and leaves
+    /// the order untouched) otherwise, so duplicate/late events are harmless.
+    pub fn transition(&mut self, next: PaperOrderState, updated_at: u64) -> bool {
+        if !order_transition_allowed(self.state, next) {
+            return false;
+        }
+        self.state = next;
+        self.updated_at = updated_at;
+        true
+    }
+}
+
 /// One accepted paper fill (virtual execution).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PaperFill {
@@ -190,9 +541,21 @@ pub struct PaperFill {
     pub tx_index: Option<usize>,
     pub canonical_id: Option<String>,
     pub strategy: String,
+    /// Stable order id (`paper/ledger.rs::order_id`) linking this fill to its
+    /// `paper_orders` row. `None` on rows written before the column existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order_id: Option<String>,
+    /// How the trade size was chosen; never claims optimality.
+    #[serde(default)]
+    pub sizing: SizingEvidence,
     pub gross_wei: u128,
     pub gas_wei: u128,
     pub net_wei: i128,
+    /// Builder tip paid for inclusion, already included in `gas_wei`
+    /// (`net_wei = gross_wei - gas_wei`). Informational sub-component under the
+    /// auction model; `0` when competition modelling is off.
+    #[serde(default)]
+    pub bid_wei: u128,
     pub wallet_before: u128,
     pub wallet_after: u128,
     pub pools: Vec<Address>,
@@ -247,6 +610,25 @@ pub struct PaperSkip {
     pub canonical_id: Option<String>,
     pub strategy: String,
     pub reason: FillSkipReason,
+}
+
+impl PaperFill {
+    /// The decision that produced this fill. A fill only exists after every
+    /// gate and the inclusion auction passed, so this is always `Bid`.
+    pub fn decision(&self) -> Decision {
+        let order_id = self.order_id.clone().unwrap_or_else(|| {
+            format!("{}|{}|{:?}", self.strategy, self.block_number, self.tx_index)
+        });
+        Decision::bid(order_id, self.bid_wei, self.bid_wei)
+    }
+}
+
+impl PaperSkip {
+    /// Map the ledger's skip detail onto the closed decision vocabulary. The
+    /// `Observe`/`Drop` split lives in [`Decision::from_reject`].
+    pub fn decision(&self) -> Decision {
+        Decision::from_reject(self.reason.reject_reason())
+    }
 }
 
 /// Fraction helper for backtest rates. A missing population is reported as
@@ -405,6 +787,19 @@ impl LedgerResult {
     pub fn skips_count(&self) -> usize {
         self.skips.len()
     }
+
+    /// Count the session's decisions. `bid` equals `fills_count` by
+    /// construction; the split of the rest is `observe` vs `drop`.
+    pub fn decision_tally(&self) -> DecisionTally {
+        let mut tally = DecisionTally::default();
+        for fill in &self.fills {
+            tally.record(&fill.decision());
+        }
+        for skip in &self.skips {
+            tally.record(&skip.decision());
+        }
+        tally
+    }
 }
 
 /// Persisted paper session row.
@@ -468,4 +863,142 @@ pub struct PaperSession {
     pub gas_basis_wei: Option<String>,
     #[serde(default)]
     pub competition_loss_wei: Option<String>,
+
+    /// Final operational phase (e.g. `live`, `backtest`). `None` on rows
+    /// written before the ops schema existed.
+    #[serde(default)]
+    pub phase: Option<String>,
+    /// Capital posture at boot (`self_fund` / `zero_balance`). `production`
+    /// never reaches paper, so it must not appear here.
+    #[serde(default)]
+    pub capital: Option<String>,
+    /// Per-class fill count, e.g. `detector_quote=12,grid_bounded:9=3`.
+    #[serde(default)]
+    pub sizing_summary: Option<String>,
+}
+
+/// Optional operational context written beside a session row.
+///
+/// Kept out of [`crate::paper::LedgerResult`]: the ledger is pure accounting,
+/// while phase/capital are boot decisions that only the job knows.
+#[derive(Debug, Clone, Default)]
+pub struct PaperSessionContext {
+    pub phase: Option<String>,
+    pub capital: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::explorer::reject::RejectReason;
+
+    #[test]
+    fn decision_maps_transient_reasons_to_observe_and_hard_to_drop() {
+        let observe = Decision::from_reject(RejectReason::QuoteDrift);
+        assert!(observe.is_observe());
+        assert_eq!(observe.reason(), Some(RejectReason::QuoteDrift));
+        assert_eq!(observe.as_str(), "observe");
+
+        let drop = Decision::from_reject(RejectReason::NoPool);
+        assert!(!drop.is_observe());
+        assert_eq!(drop.as_str(), "drop");
+        assert_eq!(drop.reason(), Some(RejectReason::NoPool));
+
+        let bid = Decision::bid("o1", 7, 3);
+        assert!(bid.is_bid());
+        assert_eq!(bid.reason(), None);
+    }
+
+    #[test]
+    fn sizing_evidence_db_and_report_never_claim_optimality() {
+        let grid = SizingEvidence::GridBounded { steps: 9 };
+        assert_eq!(grid.db_label(), "grid_bounded:9");
+        assert_eq!(SizingEvidence::parse("grid_bounded:9"), Some(grid));
+        assert!(!grid.report_label().to_ascii_lowercase().contains("optimal"));
+        assert_eq!(
+            SizingEvidence::parse(&grid.db_label()),
+            Some(SizingEvidence::GridBounded { steps: 9 })
+        );
+        assert_eq!(SizingEvidence::parse("nonsense"), None);
+    }
+
+    #[test]
+    fn decision_tally_splits_skips_and_counts_fills_as_bids() {
+        let mut tally = DecisionTally::default();
+        tally.record(&Decision::bid("o1", 5, 5));
+        // QuoteDrift is transient -> observe.
+        tally.record(&Decision::from_reject(RejectReason::QuoteDrift));
+        // NoPool is hard -> drop.
+        tally.record(&Decision::from_reject(RejectReason::NoPool));
+        assert_eq!(
+            tally,
+            DecisionTally {
+                bid: 1,
+                observe: 1,
+                drop: 1
+            }
+        );
+        assert_eq!(tally.total(), 3);
+        assert!(!tally.is_empty());
+        assert!(DecisionTally::default().is_empty());
+    }
+
+    #[test]
+    fn skip_decision_uses_the_shared_reject_mapping() {
+        let observe = PaperSkip {
+            block_number: 1,
+            tx_index: None,
+            canonical_id: None,
+            strategy: "TwoHopArb".into(),
+            reason: FillSkipReason::ExecRevert,
+        };
+        assert!(observe.decision().is_observe());
+        assert_eq!(
+            observe.decision().reason(),
+            Some(RejectReason::SimFailed)
+        );
+
+        let drop = PaperSkip {
+            block_number: 1,
+            tx_index: None,
+            canonical_id: None,
+            strategy: "TwoHopArb".into(),
+            reason: FillSkipReason::NonPositiveNet,
+        };
+        assert_eq!(drop.decision().as_str(), "drop");
+        assert_eq!(
+            drop.decision().reason(),
+            Some(RejectReason::QuoteNonpositive)
+        );
+    }
+
+    #[test]
+    fn order_fsm_rejects_terminal_and_backwards_moves() {
+        let mut o = PaperOrder::planned(
+            "s",
+            "o",
+            1,
+            B256::ZERO,
+            None,
+            "TwoHopArb",
+            0,
+            0,
+            SizingEvidence::DetectorQuote,
+            0,
+        );
+        assert!(o.transition(
+            PaperOrderState::Settled {
+                block: 1,
+                net_wei: 5
+            },
+            1
+        ));
+        // Settled -> planned is not legal.
+        assert!(!o.transition(PaperOrderState::Planned, 2));
+        // Settled -> stale is the reorg edge.
+        assert!(o.transition(PaperOrderState::Stale { at_block: 1 }, 3));
+        // Terminal states never move again.
+        assert!(!o.transition(PaperOrderState::Dropped(RejectReason::Other), 4));
+        assert!(o.is_terminal());
+    }
 }

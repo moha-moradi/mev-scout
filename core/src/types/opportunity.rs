@@ -201,6 +201,11 @@ pub struct MevOpportunity {
     /// Optimal input `L*` returned by the amount optimizer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub optimal_amount: Option<U256>,
+    /// How `input_amount` was chosen: `detector_quote` or `grid_bounded:N`.
+    /// Written by the optimizer so the paper report can say what was searched
+    /// without claiming global optimality.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sizing_evidence: Option<String>,
     /// Native wei burned on failed attempts while realizing this opportunity.
     /// Kept separate from `gas_cost_wei` so it is subtracted exactly once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -411,6 +416,7 @@ impl MevOpportunity {
             allowance_wei: None,
             risk_flags: Vec::new(),
             optimal_amount: None,
+            sizing_evidence: None,
             revert_gas_cost_wei: None,
             funding_source: None,
             net_profit_wei: None,

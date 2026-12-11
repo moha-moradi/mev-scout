@@ -4,13 +4,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use alloy::primitives::{Address, Bytes, B256, U256};
+use alloy::primitives::{Address, Bytes, U256};
 use anyhow::Context;
 
 use crate::cache::{LiveDeferral, ReadinessScope, RunManifest, SqliteStore};
+use crate::chain::head::{HeadObservation, HeadTransition};
 use crate::config::validation::{self, ValidationResult};
 use crate::config::{Config, ProviderConfig};
-use crate::exec::{execute_ledger, searcher_address, AnvilNode, ExecContext, ExecMode};
+use crate::exec::{execute_ledger, searcher_address, AnvilNode, DeploymentIdentity, ExecContext, ExecMode};
 use crate::explorer::pricing::{self, GasQuote};
 use crate::explorer::store::ExplorerStore;
 use crate::explorer::reject::RejectReason;
@@ -18,8 +19,10 @@ use crate::explorer::results::{persist_opportunities_to_explorer, persist_reject
 use crate::fetch::Fetcher;
 use crate::paper::sim::{merge_seeds, SimSeeds};
 use crate::paper::{
-    reconcile_sim_vs_exec, AmountSweep, BacktestMetrics, FillSkipReason, LedgerPolicy,
-    LedgerResult, PaperFill, PaperMode, SimMode, SimPolicy, HARD_MAX_FILLS_PER_BLOCK,
+    reconcile_sim_vs_exec, AmountSweep, BacktestMetrics, BidPolicy, CapitalPosture,
+    FailureAction, FailureBucket, FailurePolicy, FillSkipReason, LedgerPolicy, LedgerResult, PaperFill,
+    PaperLedgerState, PaperMode, PaperReconciler, PaperSessionContext, SimMode, SimPolicy,
+    SizingEvidence, HARD_MAX_FILLS_PER_BLOCK,
 };
 use crate::pipeline::aggregate::StrategyMetrics;
 use crate::pipeline::{aggregate_fills, BacktestRunner, BlockMode, BlockReplayStats};
@@ -112,77 +115,6 @@ fn record_deferrals(cache: &SqliteStore, deferrals: &[LiveDeferral<'_>]) {
     }
     if let Err(error) = cache.record_live_deferrals(deferrals) {
         tracing::warn!("failed to persist Live deferral reasons: {error:#}");
-    }
-}
-
-/// One canonical head as observed by the Live loop: the tip's number and hash
-/// plus its parent hash, all taken from a single header request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct HeadObservation {
-    number: u64,
-    hash: B256,
-    parent_hash: B256,
-}
-
-/// Canonical-head transition observed by the Live loop.
-///
-/// The loop does not force a registry refresh on every new height: inventory
-/// changes already arrive through `registry_revision`. Only a reorg bypasses
-/// polling and invalidates what was applied. `rewind_to` is the highest block
-/// the loop may still trust, so replay must restart at `rewind_to + 1`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum HeadTransition {
-    First,
-    Advanced,
-    Unchanged,
-    Reorg { rewind_to: u64 },
-    Unknown,
-}
-
-/// Classify the new head against the last one the loop processed.
-///
-/// `ancestor_hash` is the canonical hash at the previous head's height, fetched
-/// only when polling skipped blocks (`gap > 1`). Without it a gap stays
-/// `Advanced`; the discovery-side durable-hash check owns that decision then.
-fn canonical_head_transition(
-    previous: Option<HeadObservation>,
-    current: HeadObservation,
-    ancestor_hash: Option<B256>,
-) -> HeadTransition {
-    let Some(previous) = previous else {
-        return HeadTransition::First;
-    };
-    if current.number < previous.number {
-        return HeadTransition::Reorg {
-            rewind_to: current.number.saturating_sub(1),
-        };
-    }
-    if current.number == previous.number {
-        return if current.hash == previous.hash {
-            HeadTransition::Unchanged
-        } else {
-            HeadTransition::Reorg {
-                rewind_to: current.number.saturating_sub(1),
-            }
-        };
-    }
-    if current.number == previous.number + 1 {
-        // A one-block advance must extend the block we already processed.
-        return if current.parent_hash == previous.hash {
-            HeadTransition::Advanced
-        } else {
-            HeadTransition::Reorg {
-                rewind_to: previous.number.saturating_sub(1),
-            }
-        };
-    }
-    // Polling skipped heights: the previous tip's block itself must still be
-    // canonical before the gap can be treated as ordinary progress.
-    match ancestor_hash {
-        Some(hash) if hash != previous.hash => HeadTransition::Reorg {
-            rewind_to: previous.number.saturating_sub(1),
-        },
-        _ => HeadTransition::Advanced,
     }
 }
 
@@ -569,17 +501,29 @@ fn resolve_exec_context(
     };
     Ok(ExecContext {
         mode,
-        chain_id,
-        vault: validation
-            .chain_config
-            .balancer_vault
-            .unwrap_or(Address::ZERO),
-        weth: validation
-            .chain_config
-            .wrapped_native_token
-            .unwrap_or(Address::ZERO),
-        searcher,
-        provider: validation.flash_loan_provider,
+        identity: DeploymentIdentity {
+            chain_id,
+            vault: validation
+                .chain_config
+                .balancer_vault
+                .unwrap_or(Address::ZERO),
+            weth: validation
+                .chain_config
+                .wrapped_native_token
+                .unwrap_or(Address::ZERO),
+            searcher,
+            provider: validation.flash_loan_provider,
+            routers: crate::exec::VenueRouters {
+                lb_router_v21: validation.chain_config.lb_router_v21,
+                lb_router_v22: validation.chain_config.lb_router_v22,
+                lb_factory_versions: validation
+                    .chain_config
+                    .lb_factory_versions
+                    .clone()
+                    .unwrap_or_default(),
+                pendle_router: validation.chain_config.pendle_router,
+            },
+        },
         fork_url,
         exec_key: key,
         anvil_bin: if config.paper.anvil_bin.trim().is_empty() {
@@ -590,16 +534,6 @@ fn resolve_exec_context(
         anvil,
         anvil_executor: None,
         anvil_block: None,
-        routers: crate::exec::VenueRouters {
-            lb_router_v21: validation.chain_config.lb_router_v21,
-            lb_router_v22: validation.chain_config.lb_router_v22,
-            lb_factory_versions: validation
-                .chain_config
-                .lb_factory_versions
-                .clone()
-                .unwrap_or_default(),
-            pendle_router: validation.chain_config.pendle_router,
-        },
         cache: Default::default(),
     })
 }
@@ -655,6 +589,12 @@ fn widen_span(span: Option<(u64, u64)>, start: u64, end: u64) -> (u64, u64) {
 struct ResolvedLedger {
     policy: LedgerPolicy,
     sim: SimPolicy,
+    /// Same-block auction model for live admission (off = legacy).
+    bid: BidPolicy,
+    /// Capital posture resolved at boot (`production` never reaches here).
+    capital: CapitalPosture,
+    /// Failure-class policy for the loop.
+    failure: FailurePolicy,
     /// Runtime-resolved flash premium (A-03); `None` means provider fallback.
     flash_fee_bps: Option<u128>,
     /// A-04: candidate-L sweep policy for this session.
@@ -704,12 +644,22 @@ struct LiveContext<'a> {
     /// session as one run.
     scanned_span: Option<(u64, u64)>,
     /// Ledger applied over every opportunity seen so far this session.
-    /// Recomputed from scratch each pass — `LedgerPolicy::apply` is pure and
-    /// re-derives block grouping itself, so no incremental state to thread.
+    /// `ledger_state` carries the virtual wallet incrementally (each order is
+    /// applied once); `session_opps` is retained only for the exec backend,
+    /// which re-runs the whole session against the fork each pass.
     policy: LedgerPolicy,
     sim: SimPolicy,
     /// A-04: candidate-L sweep policy; disabled by default.
     sweep: AmountSweep,
+    /// Carried incremental paper ledger (assumed / state-sim paths).
+    ledger_state: PaperLedgerState,
+    /// Last accepted canonical head + reorg accounting. Shared with the paper
+    /// ops layer so duplicate polls are idempotent.
+    reconciler: PaperReconciler,
+    /// Capital posture resolved at boot (persisted on the session row).
+    capital: CapitalPosture,
+    /// Per-failure-class loop policy (`[paper.failure_policy]`).
+    failure: FailurePolicy,
     session_opps: Vec<MevOpportunity>,
     /// Pool snapshots accumulated across passes (keyed by canonical_id).
     session_seeds: SimSeeds,
@@ -1069,6 +1019,10 @@ impl<'a> LiveContext<'a> {
             policy: ledger.policy,
             sim: ledger.sim,
             sweep: ledger.sweep,
+            ledger_state: PaperLedgerState::new(ledger.policy).with_bid(ledger.bid),
+            reconciler: PaperReconciler::new(),
+            capital: ledger.capital,
+            failure: ledger.failure,
             session_opps: Vec::new(),
             session_seeds: SimSeeds::new(),
             native_usd: ledger.native_usd,
@@ -1089,15 +1043,58 @@ impl<'a> LiveContext<'a> {
         })
     }
 
+    /// `true` when `paper.kill_switch_file` exists. The loop still detects and
+    /// reports, but stops writing to the virtual ledger.
+    fn kill_switch_active(&self) -> bool {
+        let path = self.config.paper.kill_switch_file.trim();
+        !path.is_empty() && std::path::Path::new(path).exists()
+    }
+
     /// Reorg response: force the next discovery tick to rescan from `rewind_to`
     /// even if the normal cadence has not elapsed. The discovery job performs
     /// the ancestor/cursor invalidation using the durable block hashes.
-    fn note_reorg(&mut self, rewind_to: u64) {
+    ///
+    /// The paper ledger is rolled back to the same trusted block (dynamic, capped
+    /// at `REORG_MAX_ROLLBACK_DEPTH`) so orphaned fills do not keep their profit.
+    /// Roll the ledger and replay state back to a trusted ancestor.
+    ///
+    /// Returns `true` when the reorg was deeper than the safety window *and*
+    /// `paper.failure_policy.reorg_too_deep` says `exit`. The ledger is made
+    /// consistent either way; the flag only decides whether the loop stops.
+    fn note_reorg(&mut self, head_block: u64, rewind_to: u64) -> bool {
         self.last_discovery_block = self.last_discovery_block.min(rewind_to);
         let cadence = self.config.live.discovery_cadence_ms.saturating_add(1);
         self.last_discovery_at = Instant::now()
             .checked_sub(Duration::from_millis(cadence))
             .unwrap_or_else(Instant::now);
+
+        let report = self.ledger_state.rollback_after(head_block, rewind_to);
+        let mut stop = false;
+        if report.too_deep {
+            self.progress.log(&format!(
+                "Reorg deeper than safety window (head={head_block} trusted={} depth={}); ledger rolled back to safe floor only",
+                report.last_trusted_block,
+                head_block.saturating_sub(rewind_to),
+            ));
+            stop = self.failure.action(FailureBucket::ReorgTooDeep) == FailureAction::Exit;
+        }
+        if report.touched() {
+            self.progress.log(&format!(
+                "Paper ledger rolled back to block {}: -{} fill(s), -{} skip(s), net reverted {} wei",
+                report.last_trusted_block,
+                report.fills_removed,
+                report.skips_removed,
+                report.net_reverted_wei
+            ));
+        }
+
+        // Exec backend keeps its own full-session list; drop orphaned opps so a
+        // replacement block cannot rebook them alongside the rewound replay.
+        self.session_opps
+            .retain(|o| o.block_number <= report.last_trusted_block);
+        self.session_seeds
+            .retain(|_, snap| snap.block_number <= report.last_trusted_block);
+        stop
     }
 
     async fn refresh_discovery(&mut self, head: u64) -> anyhow::Result<()> {
@@ -1556,6 +1553,10 @@ impl<'a> LiveContext<'a> {
             }
             opp.optimal_amount = Some(result.amount);
             opp.add_tag(tags::OPTIMIZER_AMOUNT_OPTIMAL_L);
+            // Record how the size was chosen. `steps` is bounded by the sweep
+            // grid, so the `u16` conversion only fails for an absurd sweep.
+            let steps = u16::try_from(result.candidates_tried).unwrap_or(u16::MAX);
+            opp.sizing_evidence = Some(SizingEvidence::GridBounded { steps }.db_label());
             if result.amount != opp.input_amount {
                 opp.input_amount = result.amount;
                 opp.add_tag(tags::OPTIMIZER_CANDIDATE_L_SWEEP);
@@ -1573,7 +1574,7 @@ impl<'a> LiveContext<'a> {
         let Some(block) = self.gas_quote.sim_block else {
             return;
         };
-        let searcher = self.exec.searcher;
+        let searcher = self.exec.identity.searcher;
         if searcher.is_zero() {
             return;
         }
@@ -1592,7 +1593,7 @@ impl<'a> LiveContext<'a> {
         }
         let account = self.account_ctx.filter(|(b, _, _)| *b == block);
 
-        let spender = self.exec.vault;
+        let spender = self.exec.identity.vault;
         let tokens: Vec<Address> = if spender.is_zero() {
             Vec::new()
         } else {
@@ -1727,23 +1728,25 @@ impl<'a> LiveContext<'a> {
 
     /// Fold this pass's opportunities into the session ledger and return it.
     ///
-    /// `apply` regroups by `block_number` and recomputes the wallet from
-    /// `starting_gas_wei` every time, so the growing `session_opps` list is
-    /// the only state needed. Cost is O(n) per pass in session opportunities.
+    /// The assumed and state-sim paths are incremental: `ledger_state` carries
+    /// the wallet and per-block gates, and applies each order exactly once, so a
+    /// second call never re-credits profit. The exec path still re-runs the whole
+    /// session against the fork each pass (the backend is the state), so it keeps
+    /// its own accumulated `session_opps`.
     async fn update_ledger(&mut self, opps: &[MevOpportunity]) -> anyhow::Result<LedgerResult> {
-        self.session_opps.extend_from_slice(opps);
         let mut ledger = if self.exec.mode.is_off() {
             if self.sim.is_state_sim() {
-                self.policy.apply_simulated(
-                    &self.session_opps,
+                self.ledger_state.ingest_simulated(
+                    opps,
                     &self.session_seeds,
                     &self.sim,
                     Some(self.runner.pool_manager()),
                 )
             } else {
-                self.policy.apply(&self.session_opps)
+                self.ledger_state.ingest_assumed(opps)
             }
         } else {
+            self.session_opps.extend_from_slice(opps);
             self.ensure_exec_ready().await?;
             let replayer = self.runner.replayer();
             let pools = self.runner.pool_manager();
@@ -1840,13 +1843,17 @@ impl<'a> LiveContext<'a> {
             ledger.end_block = Some(end);
         }
         let metrics = session_metrics(&ledger, &self.gate_stats);
-        store.insert_paper_session(
+        store.insert_paper_session_ctx(
             &self.session_id,
             &chain.to_string(),
             PaperMode::Live,
             Some(&self.session_run_id),
             &ledger,
             &metrics,
+            &PaperSessionContext {
+                phase: Some("live".to_string()),
+                capital: Some(self.capital.as_str().to_string()),
+            },
         )?;
         Ok(self.session_id.clone())
     }
@@ -1903,6 +1910,47 @@ pub fn render_ledger_summary_with_gate(
         ledger.skips_count(),
         ledger.net_profit_wei,
     ));
+    // Closed decision vocabulary. Informational only: `bid` mirrors fills and
+    // the rest split by whether the frame can be retried on a later head
+    // (`observe`) or not (`drop`). No accounting field depends on this.
+    let decisions = ledger.decision_tally();
+    if !decisions.is_empty() {
+        out.push_str(&format!(
+            "  decisions: {} bid | {} observe | {} drop\n",
+            decisions.bid, decisions.observe, decisions.drop,
+        ));
+    }
+    // How the accepted sizes were chosen. Only shown when a fill used more than
+    // the detector's own quote, so the default session stays text-identical.
+    if ledger
+        .fills
+        .iter()
+        .any(|f| f.sizing != SizingEvidence::DetectorQuote)
+    {
+        out.push_str(&format!(
+            "  sizing: {} fill(s) by method\n",
+            crate::paper::store::sizing_summary(&ledger.fills),
+        ));
+    }
+    // Same-block auction accounting. Empty under the default `competition=off`,
+    // where every gated candidate wins with a zero bid.
+    let outbid = ledger
+        .skips
+        .iter()
+        .filter(|s| s.reason == FillSkipReason::Outbid)
+        .count();
+    let bid_unprofitable = ledger
+        .skips
+        .iter()
+        .filter(|s| s.reason == FillSkipReason::BidUnprofitable)
+        .count();
+    let bid_paid: u128 = ledger.fills.iter().map(|f| f.bid_wei).sum();
+    let bid_won = ledger.fills.iter().filter(|f| f.bid_wei > 0).count();
+    if bid_paid > 0 || bid_won > 0 || outbid > 0 || bid_unprofitable > 0 {
+        out.push_str(&format!(
+            "  auction: {bid_won} won | {outbid} outbid | {bid_unprofitable} unprofitable | {bid_paid} wei bid paid\n"
+        ));
+    }
     let state_fills = ledger
         .fills
         .iter()
@@ -2187,8 +2235,16 @@ pub async fn job_live(
     // Resolved once per session: a live loop can run for hours, and re-pricing
     // every pass would both cost RPC calls and make the wallet drift mid-session.
     let native_usd = resolve_native_price(config, &validation, opts.native_usd).await?;
-    let policy = resolve_ledger_policy(config, opts, native_usd)?;
-    let sim = resolve_sim_policy(config, opts, validation.flash_loan_provider, flash_fee_bps)?;
+    config.paper.validate()?;
+    let capital = config.paper.capital_posture()?;
+    let mut policy = resolve_ledger_policy(config, opts, native_usd)?;
+    let mut sim = resolve_sim_policy(config, opts, validation.flash_loan_provider, flash_fee_bps)?;
+    if capital.requires_flash() {
+        // Zero balance cannot pay gas or a premium up front.
+        policy.starting_gas_wei = 0;
+        policy.reserve_wei = 0;
+        sim.flash_loan = true;
+    }
     let sweep = resolve_amount_sweep(config, opts)?;
     if sweep.enabled && !sim.is_state_sim() {
         tracing::warn!("optimizer sweep requires --sim state; staying on detector amounts");
@@ -2196,6 +2252,9 @@ pub async fn job_live(
     let ledger = ResolvedLedger {
         policy,
         sim,
+        bid: config.paper.bid_policy()?,
+        capital,
+        failure: config.paper.failure_policy()?,
         flash_fee_bps,
         sweep,
         native_usd,
@@ -2324,7 +2383,12 @@ async fn run_once(
     ctx.extend_session(&resolved);
     ctx.stamp_account_context(&mut opps).await;
     ctx.persist_results(&opps);
-    let ledger = ctx.update_ledger(&opps).await?;
+    let ledger = if ctx.kill_switch_active() {
+        progress.log("kill switch active: observe-only pass; ledger not updated");
+        ctx.ledger_state.result()
+    } else {
+        ctx.update_ledger(&opps).await?
+    };
     if let Err(e) = ctx.persist_ledger_session(&ledger) {
         // Not fatal: the run results and manifest are already written, so
         // the session is still usable via `report`. Losing only the P&L row
@@ -2404,9 +2468,13 @@ async fn poll_tip_with_retry(
                 max_consecutive_failures,
                 e
             );
-            if *consecutive_failures >= max_consecutive_failures {
+            if ctx
+                .failure
+                .should_stop(FailureBucket::RpcGap, *consecutive_failures)
+            {
                 anyhow::bail!(
-                    "giving up after {max_consecutive_failures} consecutive RPC failures"
+                    "giving up after {max_consecutive_failures} consecutive RPC failures \
+                     (paper.failure_policy.rpc_gap)"
                 );
             }
             Ok(None)
@@ -2464,9 +2532,13 @@ async fn process_pass(
             max_consecutive_failures,
             e
         );
-        if stats.consecutive_failures >= max_consecutive_failures {
+        if ctx.failure.should_stop(
+            FailureBucket::FetchFailed,
+            stats.consecutive_failures,
+        ) {
             anyhow::bail!(
-                "giving up after {max_consecutive_failures} consecutive fetch/backtest failures"
+                "giving up after {max_consecutive_failures} consecutive fetch/backtest failures \
+                 (paper.failure_policy.fetch_failed)"
             );
         }
         return Ok(false);
@@ -2498,9 +2570,13 @@ async fn process_pass(
                 max_consecutive_failures,
                 e
             );
-            if stats.consecutive_failures >= max_consecutive_failures {
+            if ctx.failure.should_stop(
+                FailureBucket::BacktestFailed,
+                stats.consecutive_failures,
+            ) {
                 anyhow::bail!(
-                    "giving up after {max_consecutive_failures} consecutive fetch/backtest failures"
+                    "giving up after {max_consecutive_failures} consecutive fetch/backtest failures \
+                     (paper.failure_policy.backtest_failed)"
                 );
             }
             return Ok(false);
@@ -2534,7 +2610,12 @@ async fn process_pass(
     ctx.extend_session(&resolved);
     ctx.stamp_account_context(&mut opps).await;
     ctx.persist_results(&opps);
-    let ledger = ctx.update_ledger(&opps).await?;
+    let ledger = if ctx.kill_switch_active() {
+        progress.log("kill switch active: observe-only pass; ledger not updated");
+        ctx.ledger_state.result()
+    } else {
+        ctx.update_ledger(&opps).await?
+    };
     progress.log(&render_ledger_summary_with_gate(
         &ledger,
         ctx.native_usd,
@@ -2570,8 +2651,7 @@ async fn run_loop(
         "Starting from block {last_block} — stop from the UI to halt\n"
     ));
 
-    const MAX_CONSECUTIVE_FAILURES: u32 = 5;
-    let mut canonical_head: Option<HeadObservation> = None;
+    let max_consecutive_failures = ctx.failure.max_consecutive_failures;
     let mut stats = LoopStats {
         blocks_processed: 0,
         total_txs_scanned: 0,
@@ -2592,7 +2672,7 @@ async fn run_loop(
         let Some(current_tip) = poll_tip_with_retry(
             ctx,
             &mut stats.consecutive_failures,
-            MAX_CONSECUTIVE_FAILURES,
+            max_consecutive_failures,
         )
         .await?
         else {
@@ -2602,7 +2682,7 @@ async fn run_loop(
         // Link each new tip to the block it claims to extend: a same-height hash
         // change, a parent that is not the head already processed, or a tip that
         // moved backwards all mean the chain we followed was replaced.
-        let previous_head = canonical_head;
+        let previous_head = ctx.reconciler.head();
         let mut ancestor_hash = None;
         if let Some(previous) = previous_head {
             if current_tip > previous.number.saturating_add(1) {
@@ -2622,9 +2702,7 @@ async fn run_loop(
                     hash,
                     parent_hash,
                 };
-                let transition = canonical_head_transition(previous_head, current, ancestor_hash);
-                canonical_head = Some(current);
-                transition
+                ctx.reconciler.observe(current, ancestor_hash)
             }
             Err(error) => {
                 tracing::warn!(
@@ -2639,7 +2717,13 @@ async fn run_loop(
             _ => None,
         };
         if let Some(rewind_to) = reorg_rewind {
-            ctx.note_reorg(rewind_to);
+            if ctx.note_reorg(current_tip, rewind_to) {
+                ctx.progress.log(&format!(
+                    "Stopping: reorg deeper than the safety window and \
+                     paper.failure_policy.reorg_too_deep = exit"
+                ));
+                break;
+            }
             // Roll the replay cursor back so the replacement blocks are processed
             // instead of being skipped because their heights were already seen.
             last_block = last_block.min(rewind_to);
@@ -2675,7 +2759,7 @@ async fn run_loop(
             &mut stats,
             current_tip,
             &run_id,
-            MAX_CONSECUTIVE_FAILURES,
+            max_consecutive_failures,
         )
         .await?;
     }
@@ -2693,9 +2777,9 @@ async fn run_loop(
         stats.total_opportunities
     ));
 
-    // Recomputed over the full accumulated list. `update_ledger` already ran
-    // after every pass, including passes that found nothing; this last apply
-    // is the row written at session end.
+    // Snapshot the carried ledger. `update_ledger` already folded every pass
+    // (including passes that found nothing) into `ledger_state`; this last call
+    // just returns the accumulated snapshot written at session end.
     let ledger = ctx.update_ledger(&[]).await?;
     progress.log(&render_ledger_summary_with_gate(
         &ledger,
@@ -2753,58 +2837,6 @@ mod tests {
         // A reorg refresh that failed or timed out must run again even though
         // discovery wrote nothing new.
         assert!(registry_refresh_needed(7, 7, true));
-    }
-
-    #[test]
-    fn canonical_head_transition_detects_reorgs_and_rewinds_to_the_trusted_block() {
-        let hash = |byte| B256::repeat_byte(byte);
-        let obs = |number: u64, hash_byte: u8, parent_byte: u8| HeadObservation {
-            number,
-            hash: hash(hash_byte),
-            parent_hash: hash(parent_byte),
-        };
-        assert_eq!(
-            canonical_head_transition(None, obs(100, 1, 0), None),
-            HeadTransition::First
-        );
-        assert_eq!(
-            canonical_head_transition(Some(obs(100, 1, 0)), obs(100, 1, 0), None),
-            HeadTransition::Unchanged
-        );
-        // A one-block advance that extends the processed tip is ordinary progress.
-        assert_eq!(
-            canonical_head_transition(Some(obs(100, 1, 0)), obs(101, 2, 1), None),
-            HeadTransition::Advanced
-        );
-        // Same height, different hash: that block was replaced, so replay it.
-        assert_eq!(
-            canonical_head_transition(Some(obs(100, 1, 0)), obs(100, 2, 0), None),
-            HeadTransition::Reorg { rewind_to: 99 }
-        );
-        // A tip that moves backwards cannot be an ordinary new head.
-        assert_eq!(
-            canonical_head_transition(Some(obs(100, 1, 0)), obs(99, 3, 2), None),
-            HeadTransition::Reorg { rewind_to: 98 }
-        );
-        // A one-block advance whose parent is *not* the processed tip means the
-        // previous head was replaced while the height moved forward.
-        assert_eq!(
-            canonical_head_transition(Some(obs(100, 1, 0)), obs(101, 2, 9), None),
-            HeadTransition::Reorg { rewind_to: 99 }
-        );
-        // Skipped heights are only trusted when the previous tip is re-verified.
-        assert_eq!(
-            canonical_head_transition(Some(obs(100, 1, 0)), obs(103, 4, 3), Some(hash(1))),
-            HeadTransition::Advanced
-        );
-        assert_eq!(
-            canonical_head_transition(Some(obs(100, 1, 0)), obs(103, 4, 3), Some(hash(8))),
-            HeadTransition::Reorg { rewind_to: 99 }
-        );
-        assert_eq!(
-            canonical_head_transition(Some(obs(100, 1, 0)), obs(103, 4, 3), None),
-            HeadTransition::Advanced
-        );
     }
 
     #[test]
@@ -2989,6 +3021,30 @@ mod tests {
         let text = render_ledger_summary(&ledger, None);
         assert!(text.contains("400 wei"), "text was: {text}");
         assert!(text.contains("1 fill(s)"));
+        assert!(
+            text.contains("  decisions: 1 bid | 0 observe | 0 drop"),
+            "text was: {text}"
+        );
+    }
+
+    #[test]
+    fn ledger_summary_reports_non_default_sizing_method() {
+        let policy = LedgerPolicy {
+            starting_gas_wei: 1_000_000,
+            reserve_wei: 0,
+            max_fills_per_block: HARD_MAX_FILLS_PER_BLOCK,
+        };
+        let mut o = opp(10, 0, 500, 100);
+        o.sizing_evidence = Some(SizingEvidence::GridBounded { steps: 9 }.db_label());
+        let ledger = policy.apply(&[o]);
+        let text = render_ledger_summary(&ledger, None);
+        assert!(
+            text.contains("  sizing: grid_bounded:9=1 fill(s) by method"),
+            "text was: {text}"
+        );
+        // Default detector-quote sessions never add the line.
+        let plain = policy.apply(&[opp(11, 0, 500, 100)]);
+        assert!(!render_ledger_summary(&plain, None).contains("  sizing:"));
     }
 
     #[test]
@@ -3381,6 +3437,32 @@ mod tests {
         assert_eq!(text.matches("  blocks:").count(), 0);
         // The legacy public entry point must stay unchanged for existing callers.
         assert!(!render_ledger_summary(&ledger, None).contains("  quotes:"));
+    }
+
+    #[test]
+    fn ledger_summary_reports_auction_line_when_bid_active() {
+        let policy = LedgerPolicy {
+            starting_gas_wei: 1_000_000,
+            reserve_wei: 0,
+            max_fills_per_block: HARD_MAX_FILLS_PER_BLOCK,
+        };
+        let bid = BidPolicy {
+            model: crate::paper::inclusion::CompetitionModel::AlwaysWin,
+            bid_share: 0.5,
+            min_profit_wei: 0,
+            seed: 0,
+        };
+        let mut state = PaperLedgerState::new(policy).with_bid(bid);
+        // gross 1_000, gas 100, net 900; bid = 50% of gross = 500.
+        let ledger = state.ingest_assumed(&[opp(10, 0, 1_000, 100)]);
+        let text = render_ledger_summary_with_gate(&ledger, None, None);
+        assert!(
+            text.contains("  auction: 1 won | 0 outbid | 0 unprofitable | 500 wei bid paid"),
+            "{text}"
+        );
+        // Default (off) sessions never print the auction line.
+        let legacy = PaperLedgerState::new(policy).ingest_assumed(&[opp(10, 0, 1_000, 100)]);
+        assert!(!render_ledger_summary_with_gate(&legacy, None, None).contains("  auction:"));
     }
 
     // ── Incremental registry refresh acceptance tests ─────────────────────

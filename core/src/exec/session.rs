@@ -10,26 +10,67 @@ use crate::types::{FlashLoanProvider, MevOpportunity};
 
 use super::anvil::{reset_fork, AnvilNode, AnvilSender};
 use super::calldata::encode_execute;
-use super::plan::{plan_from_opportunity, PlanError, VenueRouters};
+use super::plan::{plan_from_opportunity, ExecPlan, PlanError, VenueRouters};
 use super::revm_backend::{exec_plan_revm, open_revm_block, RevmBlock};
 use super::{ExecMode, ANVIL_DEFAULT_KEY};
+
+/// Immutable deployment parameters, built once at boot.
+///
+/// `plan_for` used to pull each of these off [`ExecContext`] on every call,
+/// which made it impossible to tell whether a value was boot configuration or a
+/// per-attempt backend input. Bundling them here fixes that: everything in this
+/// struct is resolved before the first block is scanned.
+///
+/// The executor *contract* address is deliberately absent: revm CREATE-deploys
+/// it per block and Anvil deploys it per fork, so it is a backend output passed
+/// to [`DeploymentIdentity::plan_for`], not a boot parameter.
+#[derive(Debug, Clone)]
+pub struct DeploymentIdentity {
+    pub chain_id: u64,
+    pub vault: Address,
+    pub weth: Address,
+    /// Searcher EOA (the account that pays gas and is checked for allowance).
+    pub searcher: Address,
+    pub provider: FlashLoanProvider,
+    /// Router addresses for generic Curve/Balancer/LB/Pendle/sAVAX legs.
+    pub routers: VenueRouters,
+}
+
+impl DeploymentIdentity {
+    /// Build a flash-loan plan for `opp` against `pools` using the boot-time
+    /// deployment parameters and the backend-resolved executor.
+    pub fn plan_for(
+        &self,
+        opp: &MevOpportunity,
+        pools: &PoolManager,
+        executor: Address,
+        timestamp: u64,
+    ) -> Result<ExecPlan, PlanError> {
+        plan_from_opportunity(
+            opp,
+            pools,
+            &self.routers,
+            self.vault,
+            self.provider,
+            executor,
+            self.weth,
+            U256::from(1u64),
+            timestamp,
+        )
+    }
+}
 
 /// Backend handles owned by the live session. Revm needs none of the options.
 pub struct ExecContext {
     pub mode: ExecMode,
-    pub chain_id: u64,
-    pub vault: Address,
-    pub weth: Address,
-    pub searcher: Address,
-    pub provider: FlashLoanProvider,
+    /// Boot-resolved deployment identity (chain, vault, tokens, routers).
+    pub identity: DeploymentIdentity,
     pub fork_url: String,
     pub exec_key: Option<String>,
     pub anvil_bin: String,
     pub anvil: Option<AnvilNode>,
     pub anvil_executor: Option<Address>,
     pub anvil_block: Option<u64>,
-    /// Router addresses for generic Curve/Balancer/LB/Pendle/sAVAX legs.
-    pub routers: VenueRouters,
     /// Attempts already reached a backend this session, keyed by [`submit_key`].
     pub cache: HashMap<String, ExecAttempt>,
 }
@@ -56,18 +97,9 @@ fn plan_for(
     pools: &PoolManager,
     ctx: &ExecContext,
     executor: Address,
-) -> Result<super::ExecPlan, PlanError> {
-    plan_from_opportunity(
-        opp,
-        pools,
-        &ctx.routers,
-        ctx.vault,
-        ctx.provider,
-        executor,
-        ctx.weth,
-        U256::from(1u64),
-        opp.timestamp.saturating_add(12),
-    )
+) -> Result<ExecPlan, PlanError> {
+    ctx.identity
+        .plan_for(opp, pools, executor, opp.timestamp.saturating_add(12))
 }
 
 fn pending_kind(opp: &MevOpportunity) -> bool {
@@ -99,9 +131,9 @@ fn run_revm(
     let mut prepared: Option<(u64, bool, RevmBlock)> = None;
     let mut setup_gas_wei: u128 = 0;
     let mut cache = std::mem::take(&mut ctx.cache);
-    let searcher = ctx.searcher;
-    let chain_id = ctx.chain_id;
-    let weth = ctx.weth;
+    let searcher = ctx.identity.searcher;
+    let chain_id = ctx.identity.chain_id;
+    let weth = ctx.identity.weth;
     let mode = ctx.mode.as_str();
     let ledger = policy.apply_executed(opps, sim, mode, |opp, wallet| {
         let key = submit_key(opp);
@@ -181,8 +213,8 @@ fn run_anvil(
         .clone()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| ANVIL_DEFAULT_KEY.to_string());
-    let searcher = ctx.searcher;
-    let weth = ctx.weth;
+    let searcher = ctx.identity.searcher;
+    let weth = ctx.identity.weth;
     let mode = ctx.mode.as_str();
     let mut executor = ctx.anvil_executor;
     let mut prepared_block = ctx.anvil_block;
@@ -333,5 +365,28 @@ mod tests {
         let mut genesis = MevOpportunity::new(0, 0, Strategy::TwoHopArb, Address::ZERO, 0);
         genesis.mempool_only = true;
         assert_eq!(fork_block_for(&genesis), 0);
+    }
+
+    #[test]
+    fn deployment_identity_is_the_only_plan_input_set() {
+        // Boot identity carries the static deployment parameters; the executor
+        // contract is the only per-attempt input. A zero vault must be rejected
+        // before any pool lookup, proving `plan_for` reads the identity.
+        let identity = DeploymentIdentity {
+            chain_id: 43_113,
+            vault: Address::ZERO,
+            weth: Address::repeat_byte(1),
+            searcher: Address::repeat_byte(2),
+            provider: FlashLoanProvider::Balancer,
+            routers: crate::exec::VenueRouters::default(),
+        };
+        let pools = PoolManager::new();
+        let opp = MevOpportunity::new(1, 0, Strategy::TwoHopArb, Address::repeat_byte(3), 0);
+        assert_eq!(
+            identity.plan_for(&opp, &pools, Address::repeat_byte(4), 12),
+            Err(PlanError::NoVault)
+        );
+        assert_eq!(identity.chain_id, 43_113);
+        assert_eq!(identity.searcher, Address::repeat_byte(2));
     }
 }

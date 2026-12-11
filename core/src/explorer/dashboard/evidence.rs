@@ -313,6 +313,8 @@ pub struct OpEvidence {
     pub profit_usd: Option<f64>,
     pub net_profit_usd: Option<f64>,
     pub gas_cost_usd: Option<f64>,
+    /// Validator/priority-fee share of `gas_cost_usd` (not a builder payment).
+    pub priority_fee_usd: Option<f64>,
     pub volume_usd: Option<f64>,
     pub flashloan_fee_usd: Option<f64>,
     pub profit_token: Option<String>,
@@ -443,6 +445,7 @@ pub fn build_evidence(op: &OpRecord) -> OpEvidence {
         profit_usd: op.profit_usd,
         net_profit_usd: op.net_profit_usd,
         gas_cost_usd: op.gas_cost_usd,
+        priority_fee_usd: op.priority_fee_usd,
         volume_usd: op.volume_usd,
         flashloan_fee_usd: op.flashloan_fee_usd,
         profit_token: op.profit_token.clone(),

@@ -22,6 +22,9 @@ pub struct KpiPanel {
     pub gas_priced: i64,
     pub flash_fee_usd: f64,
     pub flash_fee_priced: i64,
+    /// Validator/priority-fee share of recorded gas (never a builder payment).
+    pub priority_fee_usd: f64,
+    pub priority_fee_priced: i64,
     pub net_usd: f64,
     pub net_priced: i64,
     pub net_gating_available: bool,
@@ -57,6 +60,11 @@ pub struct SeriesPoint {
     pub blocks_indexed: i64,
     pub gross_usd: f64,
     pub gas_usd: f64,
+    /// Validator/priority-fee share of `gas_usd` (never a builder payment).
+    pub priority_fee_usd: f64,
+    pub flash_fee_usd: f64,
+    /// `gas_usd + flash_fee_usd`; tip is already inside `gas_usd`.
+    pub cost_usd: f64,
     pub priced_ops: i64,
     /// Unique competitors (contract||eoa) in the bucket.
     pub searchers: i64,
@@ -82,6 +90,34 @@ pub struct ActorRow {
     pub gross_usd: f64,
     pub net_usd: f64,
     pub excluded_ops: i64,
+    /// Recorded gas cost (includes the validator tip below).
+    pub gas_usd: f64,
+    pub gas_priced: i64,
+    /// Validator/priority-fee share of `gas_usd`; builder payments are not observable.
+    pub priority_fee_usd: f64,
+    pub priority_fee_priced: i64,
+    pub flash_fee_usd: f64,
+    pub flash_fee_priced: i64,
+    /// `gas_usd + flash_fee_usd` over operations with complete cost evidence.
+    pub cost_usd: f64,
+    pub cost_priced: i64,
+    /// Net return on recorded cost for the fully priced cohort; `None` if no cost.
+    pub roi_pct: Option<f64>,
+    /// Atomic-arb operations only: the cohort where flash financing applies.
+    pub arb_ops: i64,
+    /// Arb ops with a recorded flash/borrow provider.
+    pub flash_ops: i64,
+    /// Arb ops without recorded flash provenance. Absence is not proof of own
+    /// capital: pre-WP5 rows and recording gaps also land here.
+    pub no_flash_ops: i64,
+    /// Per-provider arb-op counts (canonical provider names).
+    pub funding_providers: BTreeMap<String, i64>,
+    /// Ops with a finite gross USD value.
+    pub priced_ops: i64,
+    pub unpriced_ops: i64,
+    /// Priced-ish quality flags (only meaningful when the flag columns exist).
+    pub approx_ops: i64,
+    pub flash_unpriced_ops: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -339,13 +375,13 @@ pub fn reduce(
     let bucket_secs = auto_bucket_secs(window);
     let series = reduce_series(ops, block_timestamps, window, bucket_secs);
     let kind_matrix = reduce_kind_matrix(ops);
-    let actors = reduce_actors(ops, labels, caps);
-    let pools = reduce_pools(ops);
-    let tokens = reduce_tokens(ops);
     let details: Vec<ParsedDetails> = ops
         .iter()
         .map(|o| ParsedDetails::from_details(o.details_json.as_deref()))
         .collect();
+    let actors = reduce_actors(ops, labels, caps, &details);
+    let pools = reduce_pools(ops);
+    let tokens = reduce_tokens(ops);
     let (tag_facets, reason_facets, untagged_ops) = reduce_facets(ops, &details, catalogue_tags);
     let funding = reduce_funding_panel(ops, &details);
     let strategy_economics = reduce_strategy_economics(ops);
@@ -852,6 +888,10 @@ fn reduce_kpi(ops: &[OpRecord], caps: &StoreCaps) -> KpiPanel {
             kpi.flash_fee_usd += v;
             kpi.flash_fee_priced += 1;
         }
+        if let Some(v) = o.priority_fee_usd {
+            kpi.priority_fee_usd += v;
+            kpi.priority_fee_priced += 1;
+        }
         let excluded = o.excluded_from_net.unwrap_or(false);
         if excluded {
             kpi.quality.ops_excluded_from_net += 1;
@@ -940,6 +980,9 @@ fn reduce_series(
                 blocks_indexed: 0,
                 gross_usd: 0.0,
                 gas_usd: 0.0,
+                priority_fee_usd: 0.0,
+                flash_fee_usd: 0.0,
+                cost_usd: 0.0,
                 priced_ops: 0,
                 searchers: 0,
             },
@@ -962,9 +1005,16 @@ fn reduce_series(
                 p.gross_usd += v;
                 p.priced_ops += 1;
             }
-            if let Some(v) = o.gas_cost_usd {
+            if let Some(v) = o.gas_cost_usd.filter(|v| v.is_finite() && *v >= 0.0) {
                 p.gas_usd += v;
             }
+            if let Some(v) = o.priority_fee_usd.filter(|v| v.is_finite() && *v >= 0.0) {
+                p.priority_fee_usd += v;
+            }
+            if let Some(v) = o.flashloan_fee_usd.filter(|v| v.is_finite()) {
+                p.flash_fee_usd += v;
+            }
+            p.cost_usd = p.gas_usd + p.flash_fee_usd;
             if let Some(set) = searcher_sets.get_mut(&b) {
                 set.insert(o.competitor());
             }
@@ -1040,6 +1090,7 @@ fn reduce_actors(
     ops: &[OpRecord],
     labels: &HashMap<String, String>,
     caps: &StoreCaps,
+    details: &[ParsedDetails],
 ) -> Vec<ActorRow> {
     struct Acc {
         eoa: String,
@@ -1048,9 +1099,28 @@ fn reduce_actors(
         gross: f64,
         net: f64,
         excluded: i64,
+        gas: f64,
+        gas_priced: i64,
+        priority: f64,
+        priority_priced: i64,
+        flash: f64,
+        flash_priced: i64,
+        cost: f64,
+        cost_priced: i64,
+        roi_net: f64,
+        roi_cost: f64,
+        roi_ops: i64,
+        arb_ops: i64,
+        flash_ops: i64,
+        no_flash_ops: i64,
+        priced_ops: i64,
+        unpriced_ops: i64,
+        approx_ops: i64,
+        flash_unpriced_ops: i64,
+        funding_providers: BTreeMap<String, i64>,
     }
     let mut map: HashMap<String, Acc> = HashMap::new();
-    for o in ops {
+    for (o, d) in ops.iter().zip(details.iter()) {
         let key = o.competitor();
         let acc = map.entry(key.clone()).or_insert_with(|| Acc {
             eoa: o.eoa.clone(),
@@ -1059,18 +1129,98 @@ fn reduce_actors(
             gross: 0.0,
             net: 0.0,
             excluded: 0,
+            gas: 0.0,
+            gas_priced: 0,
+            priority: 0.0,
+            priority_priced: 0,
+            flash: 0.0,
+            flash_priced: 0,
+            cost: 0.0,
+            cost_priced: 0,
+            roi_net: 0.0,
+            roi_cost: 0.0,
+            roi_ops: 0,
+            arb_ops: 0,
+            flash_ops: 0,
+            no_flash_ops: 0,
+            priced_ops: 0,
+            unpriced_ops: 0,
+            approx_ops: 0,
+            flash_unpriced_ops: 0,
+            funding_providers: BTreeMap::new(),
         });
         acc.ops += 1;
-        if let Some(g) = o.profit_usd {
+        let is_arb = o.kind == MevKind::ArbAtomic.as_str();
+        if is_arb {
+            acc.arb_ops += 1;
+        }
+        // Flash vs no-flash is provenance, not a capital claim: an empty
+        // provider list means "no recorded flash", never "proved own capital".
+        // Both sides are arb-only so the financing table always sums to arb_ops.
+        if is_arb {
+            let providers = d.funding_sources();
+            if providers.is_empty() {
+                acc.no_flash_ops += 1;
+            } else {
+                acc.flash_ops += 1;
+                for provider in providers {
+                    *acc.funding_providers
+                        .entry(provider.to_string())
+                        .or_insert(0) += 1;
+                }
+            }
+        }
+        let gross = o.profit_usd.filter(|v| v.is_finite());
+        if let Some(g) = gross {
             acc.gross += g;
+            acc.priced_ops += 1;
+        } else {
+            acc.unpriced_ops += 1;
+        }
+        if o.usd_approximate.unwrap_or(false) {
+            acc.approx_ops += 1;
+        }
+        if o.flash_fee_unpriced.unwrap_or(false) {
+            acc.flash_unpriced_ops += 1;
+        }
+        let gas = o.gas_cost_usd.filter(|v| v.is_finite() && *v >= 0.0);
+        if let Some(g) = gas {
+            acc.gas += g;
+            acc.gas_priced += 1;
+        }
+        if let Some(t) = o.priority_fee_usd.filter(|v| v.is_finite() && *v >= 0.0) {
+            acc.priority += t;
+            acc.priority_priced += 1;
+        }
+        if let Some(f) = o.flashloan_fee_usd.filter(|v| v.is_finite()) {
+            acc.flash += f;
+            acc.flash_priced += 1;
         }
         let excluded = o.excluded_from_net.unwrap_or(false);
         if excluded {
             acc.excluded += 1;
-        } else if let Some(n) = o.net_profit_usd {
+        }
+        let net = (!excluded)
+            .then(|| o.net_profit_usd.filter(|v| v.is_finite()))
+            .flatten();
+        if let Some(n) = net {
             acc.net += n;
         } else if !caps.has_excluded_from_net {
             // no-op
+        }
+        // Cost is only counted when both gas and financing fees are complete.
+        if let Some(g) = gas {
+            if !o.flash_fee_unpriced.unwrap_or(false) {
+                let fee = o.flashloan_fee_usd.filter(|v| v.is_finite()).unwrap_or(0.0);
+                let cost = g + fee;
+                acc.cost += cost;
+                acc.cost_priced += 1;
+                if let Some(n) = net {
+                    acc.roi_net += n;
+                    acc.roi_cost += cost;
+                    acc.roi_ops += 1;
+                }
+            }
         }
     }
     let mut rows: Vec<ActorRow> = map
@@ -1087,6 +1237,25 @@ fn reduce_actors(
             gross_usd: a.gross,
             net_usd: a.net,
             excluded_ops: a.excluded,
+            gas_usd: a.gas,
+            gas_priced: a.gas_priced,
+            priority_fee_usd: a.priority,
+            priority_fee_priced: a.priority_priced,
+            flash_fee_usd: a.flash,
+            flash_fee_priced: a.flash_priced,
+            cost_usd: a.cost,
+            cost_priced: a.cost_priced,
+            roi_pct: (a.roi_ops > 0)
+                .then(|| super::evidence::cost_ratio(a.roi_net, a.roi_cost, 100.0))
+                .flatten(),
+            arb_ops: a.arb_ops,
+            flash_ops: a.flash_ops,
+            no_flash_ops: a.no_flash_ops,
+            funding_providers: a.funding_providers,
+            priced_ops: a.priced_ops,
+            unpriced_ops: a.unpriced_ops,
+            approx_ops: a.approx_ops,
+            flash_unpriced_ops: a.flash_unpriced_ops,
         })
         .collect();
     rows.sort_by(|a, b| {
@@ -1469,6 +1638,7 @@ mod tests {
             profit_amount: None,
             profit_usd: gross,
             gas_cost_usd: gas,
+            priority_fee_usd: None,
             flashloan_fee_usd: None,
             volume_usd: gross,
             net_profit_usd: net,
@@ -1849,6 +2019,144 @@ mod tests {
         ops.iter()
             .map(|o| ParsedDetails::from_details(o.details_json.as_deref()))
             .collect()
+    }
+
+    /// Each actor reports income beside its recorded gas/flash costs, the
+    /// validator-tip share of gas, and a ROI over the fully priced cohort.
+    #[test]
+    fn actor_reports_cost_breakdown_and_roi() {
+        let mut win = op(
+            1,
+            10,
+            "arb_atomic",
+            None,
+            "exact",
+            Some(3.0),
+            Some(5.0),
+            Some(2.0),
+            "0xa",
+            Some("0xc"),
+            Some("{}"),
+            None,
+        );
+        win.priority_fee_usd = Some(0.5);
+        win.flashloan_fee_usd = Some(1.0);
+
+        let mut unpriced = op(
+            2,
+            20,
+            "arb_atomic",
+            None,
+            "exact",
+            Some(-1.0),
+            Some(2.0),
+            Some(1.0),
+            "0xa",
+            Some("0xc"),
+            Some("{}"),
+            None,
+        );
+        unpriced.flash_fee_unpriced = Some(true);
+
+        let ops = [win, unpriced];
+        let rows = reduce_actors(&ops, &HashMap::new(), &caps(), &parsed_details(&ops));
+        assert_eq!(rows.len(), 1);
+        let a = &rows[0];
+        assert_eq!(a.competitor, "0xc");
+        assert_eq!(a.ops, 2);
+        assert_eq!(a.arb_ops, 2);
+        assert_eq!(a.flash_ops, 0);
+        assert_eq!(a.no_flash_ops, 2);
+        assert_eq!(a.priced_ops, 2);
+        assert_eq!(a.unpriced_ops, 0);
+        assert_eq!(a.flash_unpriced_ops, 1);
+        assert!((a.gross_usd - 7.0).abs() < 1e-9);
+        assert!((a.net_usd - 2.0).abs() < 1e-9);
+        assert!((a.gas_usd - 3.0).abs() < 1e-9);
+        assert_eq!(a.gas_priced, 2);
+        assert!((a.priority_fee_usd - 0.5).abs() < 1e-9);
+        assert_eq!(a.priority_fee_priced, 1);
+        assert!((a.flash_fee_usd - 1.0).abs() < 1e-9);
+        assert_eq!(a.flash_fee_priced, 1);
+        // The unpriced-flash op is excluded from the cost/ROI cohort.
+        assert!((a.cost_usd - 3.0).abs() < 1e-9);
+        assert_eq!(a.cost_priced, 1);
+        assert!((a.roi_pct.unwrap() - 100.0).abs() < 1e-9);
+    }
+
+    /// Funding provenance is a recorded flash/borrow provider, never a proof
+    /// of own capital when it is absent.
+    #[test]
+    fn actor_splits_flash_and_no_flash_arb_ops() {
+        let flash = op(
+            1,
+            10,
+            "arb_atomic",
+            None,
+            "exact",
+            Some(2.0),
+            Some(3.0),
+            Some(1.0),
+            "0xa",
+            Some("0xc"),
+            Some(r#"{"funding_providers":["aave_v3","balancer_v2"]}"#),
+            None,
+        );
+        let no_flash = op(
+            2,
+            20,
+            "arb_atomic",
+            None,
+            "exact",
+            Some(1.0),
+            Some(2.0),
+            Some(0.5),
+            "0xa",
+            Some("0xc"),
+            Some("{}"),
+            None,
+        );
+        let single = op(
+            4,
+            40,
+            "arb_atomic",
+            None,
+            "exact",
+            Some(1.0),
+            Some(2.0),
+            Some(0.5),
+            "0xa",
+            Some("0xc"),
+            Some(r#"{"funding_source":"uniswap_v3"}"#),
+            None,
+        );
+        // Non-arb kinds never enter the financing split, even when a provider
+        // is recorded on them.
+        let jit = op(
+            3,
+            30,
+            "jit",
+            None,
+            "exact",
+            Some(1.0),
+            Some(1.0),
+            Some(0.2),
+            "0xa",
+            Some("0xc"),
+            Some(r#"{"funding_source":"uniswap_v3"}"#),
+            None,
+        );
+        let ops = [flash, no_flash, single, jit];
+        let rows = reduce_actors(&ops, &HashMap::new(), &caps(), &parsed_details(&ops));
+        let a = &rows[0];
+        // The split is arb-only: flash + no_flash == arb_ops and the JIT op is
+        // excluded from both sides.
+        assert_eq!(a.arb_ops, 3);
+        assert_eq!(a.flash_ops, 2);
+        assert_eq!(a.no_flash_ops, 1);
+        assert_eq!(a.funding_providers.get("aave_v3"), Some(&1));
+        assert_eq!(a.funding_providers.get("balancer_v2_vault"), Some(&1));
+        assert_eq!(a.funding_providers.get("univ3_flash"), Some(&1));
     }
 
     /// Numerator and denominator come from the same eligible cohort; known

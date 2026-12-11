@@ -326,6 +326,7 @@ pub(super) fn build_arb_opportunity(input: ArbOpportunityInput<'_>) -> MevOpport
         allowance_wei: None,
         risk_flags: Vec::new(),
         optimal_amount: None,
+        sizing_evidence: None,
         revert_gas_cost_wei: None,
         funding_source: None,
         net_profit_wei: None,
